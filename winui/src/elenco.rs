@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use riscontro_nucleo::cartelle::{Avanzamento, Elenco, Stato, Voce, riguarda};
+use riscontro_nucleo::cartelle::{Avanzamento, Elenco, Ignora, Stato, Voce, riguarda};
 use riscontro_nucleo::{Lato, impostazioni, scrivi};
 
 use crate::sistema;
@@ -14,6 +14,7 @@ pub struct Cartelle {
     pub voci: Vec<Voce>,
     pub esclusi: usize,
     pub mostra_uguali: bool,
+    pub ignora: Ignora,
     /// Le voci che si vedono: posizioni in `voci`.
     pub viste: Vec<usize>,
     pub prima: usize,
@@ -61,6 +62,7 @@ impl Cartelle {
             voci: Vec::new(),
             esclusi: 0,
             mostra_uguali: impostazioni::mostra_uguali(),
+            ignora: impostazioni::ignora(),
             viste: Vec::new(),
             prima: 0,
             quante,
@@ -82,7 +84,7 @@ impl Cartelle {
     /// Rifà l'elenco di quelle che si vedono; le scelte ricominciano.
     pub fn filtra(&mut self) {
         self.viste = (0..self.voci.len())
-            .filter(|i| self.mostra_uguali || self.voci[*i].stato != Stato::Uguale)
+            .filter(|i| self.mostra_uguali || !self.voci[*i].stato.uguale())
             .collect();
         self.scelte.clear();
         self.cursore = self.cursore.min(self.viste.len().saturating_sub(1));
@@ -123,6 +125,18 @@ impl Cartelle {
         }
     }
 
+    /// La prossima voce diversa, o quella prima, tra quelle che si vedono.
+    pub fn diversa(&self, avanti: bool) -> Option<usize> {
+        let si = |r: &usize| !self.voci[self.viste[*r]].stato.uguale();
+        if avanti {
+            // Appena aperto l'elenco non c'è niente di scelto: si parte dalla prima.
+            let da = self.cursore + usize::from(!self.scelte.is_empty());
+            (da..self.viste.len()).find(si)
+        } else {
+            (0..self.cursore.min(self.viste.len())).rev().find(si)
+        }
+    }
+
     pub fn scegli_tutto(&mut self) {
         self.scelte = (0..self.viste.len()).collect();
     }
@@ -160,7 +174,7 @@ impl Cartelle {
         let mut cambiato = false;
         for p in quali {
             let Some(i) = self.voci.iter().position(|v| v.percorso == *p) else { continue };
-            let nuova = riguarda(&self.cartelle[0], &self.cartelle[1], p);
+            let nuova = riguarda(&self.cartelle[0], &self.cartelle[1], p, self.ignora);
             match nuova {
                 Some(mut v) => {
                     if copiate && v.cartella {

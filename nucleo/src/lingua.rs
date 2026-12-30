@@ -3,6 +3,8 @@
 
 pub use rustbox::{Lingua, lingua};
 
+use crate::cartelle::Stato;
+
 macro_rules! testi {
     ($($nome:ident: $it:literal, $en:literal, $de:literal, $es:literal, $fr:literal, $pt:literal;)*) => {
         /// Ogni testo dell'interfaccia ha una voce qui.
@@ -37,6 +39,7 @@ testi! {
     Salva: "Salva (Ctrl+S)", "Save (Ctrl+S)", "Speichern (Strg+S)", "Guardar (Ctrl+S)", "Enregistrer (Ctrl+S)", "Guardar (Ctrl+S)";
     Ricarica: "Ricarica (F5)", "Reload (F5)", "Neu laden (F5)", "Recargar (F5)", "Recharger (F5)", "Recarregar (F5)";
     Opzioni: "Opzioni", "Options", "Optionen", "Opciones", "Options", "Opções";
+    IgnoraACapo: "Ignora gli a capo (LF/CRLF)", "Ignore line endings (LF/CRLF)", "Zeilenenden ignorieren (LF/CRLF)", "Ignorar los fines de línea (LF/CRLF)", "Ignorer les fins de ligne (LF/CRLF)", "Ignorar os fins de linha (LF/CRLF)";
     IgnoraSpazi: "Ignora gli spazi", "Ignore whitespace", "Leerraum ignorieren", "Ignorar los espacios", "Ignorer les espaces", "Ignorar os espaços";
     IgnoraMaiuscole: "Ignora maiuscole e minuscole", "Ignore case", "Groß-/Kleinschreibung ignorieren", "Ignorar mayúsculas y minúsculas", "Ignorer la casse", "Ignorar maiúsculas e minúsculas";
     MostraUguali: "Mostra anche i file uguali", "Show identical files too", "Auch gleiche Dateien zeigen", "Mostrar también los archivos iguales", "Afficher aussi les fichiers identiques", "Mostrar também os ficheiros iguais";
@@ -67,12 +70,14 @@ testi! {
     Nome: "Nome", "Name", "Name", "Nombre", "Nom", "Nome";
     Stato: "Stato", "Status", "Status", "Estado", "État", "Estado";
     StatoUguale: "Uguale", "Identical", "Gleich", "Igual", "Identique", "Igual";
+    StatoIgnorando: "Uguale, ignorando", "Same, ignoring", "Gleich, ignorierend", "Igual, ignorando", "Identique, en ignorant", "Igual, ignorando";
     StatoDiverso: "Diverso", "Different", "Verschieden", "Diferente", "Différent", "Diferente";
     StatoSoloSx: "Solo a sinistra", "Left only", "Nur links", "Solo a la izquierda", "À gauche seulement", "Só à esquerda";
     StatoSoloDx: "Solo a destra", "Right only", "Nur rechts", "Solo a la derecha", "À droite seulement", "Só à direita";
     StatoTipo: "File e cartella", "File and folder", "Datei und Ordner", "Archivo y carpeta", "Fichier et dossier", "Ficheiro e pasta";
     StatoErrore: "Non si legge", "Unreadable", "Nicht lesbar", "No se puede leer", "Illisible", "Ilegível";
     RiassuntoCartelle: "{} diversi · {} solo a sinistra · {} solo a destra · {} uguali", "{} different · {} left only · {} right only · {} identical", "{} verschieden · {} nur links · {} nur rechts · {} gleich", "{} diferentes · {} solo a la izquierda · {} solo a la derecha · {} iguales", "{} différents · {} à gauche seulement · {} à droite seulement · {} identiques", "{} diferentes · {} só à esquerda · {} só à direita · {} iguais";
+    NIgnorando: "{} uguali a parte quello che ignori", "{} same except for what you ignore", "{} gleich bis auf das Ignorierte", "{} iguales salvo lo que ignoras", "{} identiques sauf ce que vous ignorez", "{} iguais exceto o que ignora";
     NErrori: "{} illeggibili", "{} unreadable", "{} nicht lesbar", "{} ilegibles", "{} illisibles", "{} ilegíveis";
     NEsclusi: "{} esclusi", "{} excluded", "{} ausgeschlossen", "{} excluidos", "{} exclus", "{} excluídos";
     CartelleUguali: "Le due cartelle sono uguali", "The two folders are identical", "Die beiden Ordner sind gleich", "Las dos carpetas son iguales", "Les deux dossiers sont identiques", "As duas pastas são iguais";
@@ -107,6 +112,39 @@ pub fn n_differenze(n: usize) -> String {
     if n == 1 { t(Testo::UnaDifferenza).into() } else { con(Testo::NDifferenze, &[&n.to_string()]) }
 }
 
+/// I tasti per passare da una differenza all'altra, da tenere in vista accanto al loro numero.
+pub const TASTI: &str = "Alt+↓  Alt+↑";
+
+/// Quanti file per ogni stato, per la riga in fondo al confronto delle cartelle.
+pub fn riassunto<'a>(stati: impl Iterator<Item = &'a Stato>, esclusi: usize) -> String {
+    let (mut n, mut errori, mut ignorando) = ([0usize; 4], 0, 0);
+    for s in stati {
+        match s {
+            Stato::Diverso | Stato::TipoDiverso => n[0] += 1,
+            Stato::SoloSx => n[1] += 1,
+            Stato::SoloDx => n[2] += 1,
+            Stato::Uguale => n[3] += 1,
+            Stato::UgualeIgnorando => ignorando += 1,
+            Stato::Errore(_) => errori += 1,
+        }
+    }
+    let mut s = String::new();
+    if n[..3] == [0; 3] && errori == 0 {
+        let come = if ignorando == 0 { Testo::CartelleUguali } else { Testo::UgualiIgnorando };
+        s = format!("{} · ", t(come));
+    }
+    let n = n.map(|n| n.to_string());
+    s += &con(Testo::RiassuntoCartelle, &n.each_ref().map(String::as_str));
+    for (quanti, testo) in
+        [(ignorando, Testo::NIgnorando), (errori, Testo::NErrori), (esclusi, Testo::NEsclusi)]
+    {
+        if quanti > 0 {
+            s += &format!(" · {}", con(testo, &[&quanti.to_string()]));
+        }
+    }
+    s
+}
+
 #[cfg(test)]
 mod prove {
     use super::*;
@@ -123,6 +161,7 @@ mod prove {
             (Testo::NFile, 1),
             (Testo::RiassuntoCartelle, 4),
             (Testo::NErrori, 1),
+            (Testo::NIgnorando, 1),
             (Testo::NEsclusi, 1),
             (Testo::SovrascrivereTitolo, 1),
         ] {

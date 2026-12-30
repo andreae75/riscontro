@@ -73,7 +73,7 @@ pub struct Confronto {
 
 const DI_SEGUITO: Duration = Duration::from_millis(1500);
 
-fn chiave(testo: &str, o: Opzioni) -> Cow<'_, str> {
+pub(crate) fn chiave(testo: &str, o: Opzioni) -> Cow<'_, str> {
     let mut c = Cow::Borrowed(testo);
     if o.ignora_spazi {
         c = Cow::Owned(testo.chars().filter(|c| !c.is_whitespace()).collect());

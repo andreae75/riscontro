@@ -9,9 +9,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::SystemTime;
 
+use crate::confronto::chiave as chiave_del_testo;
+use crate::{Documento, ErroreApri, Opzioni};
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Stato {
+    /// Gli stessi byte.
     Uguale,
+    /// File di testo diversi solo in quello che si è scelto di ignorare.
+    UgualeIgnorando,
     Diverso,
     SoloSx,
     SoloDx,
@@ -19,6 +25,21 @@ pub enum Stato {
     TipoDiverso,
     /// Non si è potuto leggere.
     Errore(String),
+}
+
+impl Stato {
+    /// Uguale, anche solo a parte quello che si ignora.
+    pub fn uguale(&self) -> bool {
+        matches!(self, Stato::Uguale | Stato::UgualeIgnorando)
+    }
+}
+
+/// Che cosa non conta, nei file di testo.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Ignora {
+    /// LF, CRLF e CR sono la stessa cosa, e anche l'a capo che manca in fondo.
+    pub a_capo: bool,
+    pub testo: Opzioni,
 }
 
 #[derive(Clone, Debug)]
@@ -85,10 +106,16 @@ fn interrotto() -> io::Error {
 
 /// Confronta le due cartelle. `Err` se una delle due non si apre o se lo si è fermato
 /// (`ErrorKind::Interrupted`); un file illeggibile invece diventa una voce con `Stato::Errore`.
-pub fn confronta(sx: &Path, dx: &Path, via: &Esclusioni, a: &Avanzamento) -> io::Result<Elenco> {
+pub fn confronta(
+    sx: &Path,
+    dx: &Path,
+    via: &Esclusioni,
+    ignora: Ignora,
+    a: &Avanzamento,
+) -> io::Result<Elenco> {
     let mut elenco = Elenco::default();
     let nomi = [nomi(sx, via, &mut elenco.esclusi)?, nomi(dx, via, &mut elenco.esclusi)?];
-    scendi([sx, dx], Path::new(""), nomi, via, a, &mut elenco)?;
+    scendi([sx, dx], Path::new(""), nomi, (via, ignora), a, &mut elenco)?;
     elenco.voci.sort_by_cached_key(|v| v.percorso.to_string_lossy().to_lowercase());
     Ok(elenco)
 }
@@ -117,10 +144,11 @@ fn scendi(
     radici: [&Path; 2],
     qui: &Path,
     [a, b]: [Nomi; 2],
-    via: &Esclusioni,
+    regole: (&Esclusioni, Ignora),
     av: &Avanzamento,
     elenco: &mut Elenco,
 ) -> io::Result<()> {
+    let (via, ignora) = regole;
     let mut tutti: Vec<&OsString> = a.keys().chain(b.keys()).collect();
     tutti.sort();
     tutti.dedup();
@@ -139,7 +167,7 @@ fn scendi(
             let dentro = nomi(&percorsi[0], via, &mut elenco.esclusi)
                 .and_then(|x| Ok([x, nomi(&percorsi[1], via, &mut elenco.esclusi)?]));
             match dentro {
-                Ok(n) => scendi(radici, &relativo, n, via, av, elenco)?,
+                Ok(n) => scendi(radici, &relativo, n, regole, av, elenco)?,
                 Err(e) => elenco.voci.push(Voce {
                     stato: Stato::Errore(e.to_string()),
                     ..voce(relativo, &meta)
@@ -147,7 +175,7 @@ fn scendi(
             }
             continue;
         }
-        match guarda(&percorsi, relativo, &meta, &av.ferma) {
+        match guarda(&percorsi, relativo, &meta, ignora, &av.ferma) {
             Ok(Some(v)) => elenco.voci.push(v),
             // Sparito mentre si guardava.
             Ok(None) => {}
@@ -173,6 +201,7 @@ fn guarda(
     percorsi: &[PathBuf; 2],
     relativo: PathBuf,
     meta: &[Option<Metadata>; 2],
+    ignora: Ignora,
     ferma: &AtomicBool,
 ) -> io::Result<Option<Voce>> {
     let stato = match meta {
@@ -181,18 +210,23 @@ fn guarda(
         [None, Some(_)] => Stato::SoloDx,
         [Some(a), Some(b)] if a.file_type() != b.file_type() => Stato::TipoDiverso,
         [Some(a), Some(b)] => {
-            let uguali = if a.is_symlink() {
-                fs::read_link(&percorsi[0]).and_then(|x| Ok(x == fs::read_link(&percorsi[1])?))
+            let come = |si: bool| if si { Stato::Uguale } else { Stato::Diverso };
+            let stato = if a.is_symlink() {
+                fs::read_link(&percorsi[0]).and_then(|x| Ok(come(x == fs::read_link(&percorsi[1])?)))
             } else if !a.is_file() {
                 Err(io::Error::from(io::ErrorKind::Unsupported))
-            } else if a.len() != b.len() {
-                Ok(false)
             } else {
-                stesso_contenuto(&percorsi[0], &percorsi[1], ferma)
+                let [x, y] = percorsi;
+                let identici = if a.len() == b.len() { stesso_contenuto(x, y, ferma) } else { Ok(false) };
+                identici.and_then(|si| {
+                    if !si && ignora != Ignora::default() && uguali_ignorando(x, y, ignora)? {
+                        return Ok(Stato::UgualeIgnorando);
+                    }
+                    Ok(come(si))
+                })
             };
-            match uguali {
-                Ok(true) => Stato::Uguale,
-                Ok(false) => Stato::Diverso,
+            match stato {
+                Ok(s) => s,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
                 Err(e) => Stato::Errore(e.to_string()),
             }
@@ -203,10 +237,27 @@ fn guarda(
 
 /// Guarda di nuovo una voce sola, dopo averla copiata o modificata. `None` se non c'è più.
 /// Vale per i file: due cartelle vanno confrontate da capo.
-pub fn riguarda(sx: &Path, dx: &Path, relativo: &Path) -> Option<Voce> {
+pub fn riguarda(sx: &Path, dx: &Path, relativo: &Path, ignora: Ignora) -> Option<Voce> {
     let percorsi = [sx.join(relativo), dx.join(relativo)];
     let meta = [0, 1].map(|i| fs::symlink_metadata(&percorsi[i]).ok());
-    guarda(&percorsi, relativo.into(), &meta, &AtomicBool::new(false)).ok().flatten()
+    guarda(&percorsi, relativo.into(), &meta, ignora, &AtomicBool::new(false)).ok().flatten()
+}
+
+/// Lo stesso testo, a parte quello che si ignora? La codifica conta sempre; i file che non sono
+/// testo, o sono troppo grandi, si confrontano solo per byte.
+fn uguali_ignorando(a: &Path, b: &Path, ignora: Ignora) -> io::Result<bool> {
+    let apri = |p: &Path| match Documento::apri(p) {
+        Ok(d) => Ok(Some(d)),
+        Err(ErroreApri::Io(e)) => Err(e),
+        Err(_) => Ok(None),
+    };
+    let (Some(a), Some(b)) = (apri(a)?, apri(b)?) else { return Ok(false) };
+    Ok(a.codifica == b.codifica
+        && a.righe.len() == b.righe.len()
+        && a.righe.iter().zip(&b.righe).all(|(x, y)| {
+            (ignora.a_capo || x.fine == y.fine)
+                && chiave_del_testo(&x.testo, ignora.testo) == chiave_del_testo(&y.testo, ignora.testo)
+        }))
 }
 
 /// I due file hanno gli stessi byte?
@@ -263,10 +314,14 @@ mod prove {
             fs::write(p, cosa).unwrap();
         }
         fn elenco(&self, via: &str) -> Vec<(String, Stato)> {
+            self.ignorando(via, Ignora::default())
+        }
+        fn ignorando(&self, via: &str, ignora: Ignora) -> Vec<(String, Stato)> {
             confronta(
                 &self.0.join("a"),
                 &self.0.join("b"),
                 &Esclusioni::leggi(via),
+                ignora,
                 &Avanzamento::default(),
             )
             .unwrap()
@@ -315,6 +370,40 @@ mod prove {
         assert!(p.0.join("b/misto/x").exists());
         // Una cartella dentro sé stessa no.
         assert!(scrivi::copia(&p.0.join("a"), &p.0.join("a/sotto/a")).is_err());
+    }
+
+    #[test]
+    fn ignora_solo_quello_che_si_chiede() {
+        let p = Prova::nuova("ignora");
+        for (nome, a, b) in [
+            ("acapo", "uno\ndue\n", "uno\r\ndue\r\n"),
+            ("bin", "a\0\n", "a\0\r\n"),
+            ("bom", "uno\n", "\u{feff}uno\n"),
+            ("fondo", "uno", "uno\n"),
+            ("maiusc", "Uno\n", "uno\n"),
+            ("riga", "uno\n", "uno\n\n"),
+            ("spazi", "a b\n", "a\t  b \n"),
+            ("tutto", "a B\n", "a  b\r\n"),
+            ("vero", "uno\n", "due\n"),
+        ] {
+            p.metti(&format!("a/{nome}"), a);
+            p.metti(&format!("b/{nome}"), b);
+        }
+        let quali = |a_capo, ignora_spazi, ignora_maiuscole| -> Vec<String> {
+            let testo = Opzioni { ignora_spazi, ignora_maiuscole };
+            let e = p.ignorando("", Ignora { a_capo, testo });
+            assert!(e.len() == 9 && e.iter().all(|v| v.1 != Stato::Uguale));
+            e.into_iter().filter(|v| v.1.uguale()).map(|v| v.0).collect()
+        };
+        assert!(quali(false, false, false).is_empty());
+        assert_eq!(quali(true, false, false), ["acapo", "fondo"]);
+        assert_eq!(quali(false, true, false), ["spazi"]);
+        assert_eq!(quali(false, false, true), ["maiusc"]);
+        assert_eq!(quali(true, true, true), ["acapo", "fondo", "maiusc", "spazi", "tutto"]);
+        // Riguardando una voce sola il risultato è lo stesso.
+        let ignora = Ignora { a_capo: true, ..Default::default() };
+        let v = riguarda(&p.0.join("a"), &p.0.join("b"), Path::new("acapo"), ignora).unwrap();
+        assert_eq!(v.stato, Stato::UgualeIgnorando);
     }
 
     #[cfg(unix)]

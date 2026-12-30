@@ -311,7 +311,10 @@ mod prove {
 
     fn foglio(a: &str, b: &str) -> Foglio {
         let d = |t: &str| {
-            let p = std::env::temp_dir().join(format!("riscontro-f-{}-{:p}", std::process::id(), t));
+            // Le prove girano insieme: ogni file ha il suo nome.
+            static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!("riscontro-f-{}-{n}", std::process::id()));
             std::fs::write(&p, t).unwrap();
             let d = Documento::apri(&p).unwrap();
             let _ = std::fs::remove_file(p);

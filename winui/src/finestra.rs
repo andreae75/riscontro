@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use riscontro_nucleo::cartelle::{Avanzamento, Elenco, Stato, Voce, confronta, stesso_contenuto};
-use riscontro_nucleo::lingua::{con, n_differenze};
+use riscontro_nucleo::lingua::{TASTI, con, n_differenze, riassunto};
 use riscontro_nucleo::sintassi::{Colori, Pittore, Tratti};
 use riscontro_nucleo::{
     Codifica, Documento, ErroreApri, ErroreSalva, Esito, Lato, Opzioni, Testo, impostazioni, parole, t,
@@ -28,6 +28,8 @@ const RIGA_SCRITTA: f64 = 32.0;
 const BARRA: f64 = 48.0;
 const TESTA: f64 = 34.0;
 const STATO: f64 = 40.0;
+/// Nelle cartelle le scelte sono quattro e stanno su una riga loro.
+const SCELTE: f64 = 36.0;
 const MAPPA: f64 = 18.0;
 const FRECCE: f64 = 64.0;
 
@@ -119,6 +121,7 @@ enum Messaggio {
     TuttoDa(Lato),
     Scritto(Lato, usize, String),
     Fuoco(u8),
+    IgnoraACapo(bool),
     IgnoraSpazi(bool),
     IgnoraMaiuscole(bool),
     MostraUguali(bool),
@@ -211,6 +214,7 @@ fn nome(p: &Path) -> String {
 fn nome_stato(s: &Stato) -> String {
     let testo = match s {
         Stato::Uguale => Testo::StatoUguale,
+        Stato::UgualeIgnorando => Testo::StatoIgnorando,
         Stato::Diverso => Testo::StatoDiverso,
         Stato::SoloSx => Testo::StatoSoloSx,
         Stato::SoloDx => Testo::StatoSoloDx,
@@ -251,7 +255,11 @@ fn sovrascrivere(lavori: &Lavori) -> String {
 
 impl Riscontro {
     fn alta(&self) -> f64 {
-        (self.area.1 - BARRA - TESTA - STATO).max(RIGA * 3.0)
+        (self.area.1 - BARRA - TESTA - self.fondo()).max(RIGA * 3.0)
+    }
+
+    fn fondo(&self) -> f64 {
+        if matches!(self.contenuto, Contenuto::Cartelle(_)) { STATO + SCELTE } else { STATO }
     }
 
     /// Quante righe ci stanno, lasciando il posto a quella più alta dove si scrive.
@@ -458,8 +466,9 @@ impl Riscontro {
         c.lavoro = Some(lavoro.clone());
         c.riempi(Elenco { voci: Vec::new(), esclusi: 0 });
         let [sx, dx] = c.cartelle.clone();
+        let ignora = c.ignora;
         contesto.spawn_background(move |_| {
-            let esito = confronta(&sx, &dx, &impostazioni::esclusioni(), &lavoro);
+            let esito = confronta(&sx, &dx, &impostazioni::esclusioni(), ignora, &lavoro);
             Messaggio::Elenco(numero, pacco(esito.map_err(|e| e.to_string())))
         });
         Self::conta(numero, contesto);
@@ -646,6 +655,12 @@ impl Riscontro {
                     Comando::Invio => return self.apri_voce(),
                     Comando::CopiaDx => return self.copia_voci(Lato::Sx, contesto),
                     Comando::CopiaSx => return self.copia_voci(Lato::Dx, contesto),
+                    Comando::Successiva | Comando::Precedente => {
+                        if let Some(r) = e.diversa(c == Comando::Successiva) {
+                            e.scegli(r, false, false);
+                        }
+                        return;
+                    }
                     _ => return,
                 };
                 e.scegli(riga, false, sistema::ctrl_maiusc().1);
@@ -676,8 +691,14 @@ impl Riscontro {
         });
     }
 
-    fn opzioni_cambiate(&mut self) {
+    fn opzioni_cambiate(&mut self, contesto: &ComponentContext<Self>) {
         impostazioni::ricorda_opzioni(self.opzioni);
+        if let Contenuto::Cartelle(c) = &mut self.contenuto {
+            c.ignora.testo = self.opzioni;
+            // I file vanno riletti.
+            self.confronta_cartelle(contesto);
+            return;
+        }
         if let Contenuto::Testo(f) = &mut self.contenuto {
             f.opzioni(self.opzioni);
         }
@@ -715,6 +736,10 @@ impl Riscontro {
             .tooltip(t(aiuto))
     }
 
+    fn casella(testo: Testo, si: bool, cambia: Callback<bool>) -> View {
+        CheckBox::new().is_checked(si).on_is_checked_changed(cambia).content(t(testo))
+    }
+
     fn barra(&self, vista: &mut ViewContext<Self>) -> View {
         let mut v: Vec<KeyedView> = Vec::new();
         let mut metti = |icona: View, aiuto: Testo, acceso: bool, m: Messaggio| {
@@ -743,6 +768,9 @@ impl Riscontro {
             Contenuto::Cartelle(c) => {
                 let pronte = c.lavoro.is_none() && !c.copio;
                 let si = |da| pronte && !c.da_copiare(da).is_empty();
+                let ce_ne = pronte && c.voci.iter().any(|v| !v.stato.uguale());
+                metti(segno("↑"), Testo::Precedente, ce_ne, clic(Comando::Precedente));
+                metti(segno("↓"), Testo::Successiva, ce_ne, clic(Comando::Successiva));
                 metti(segno("←"), Testo::CopiaSx, si(Lato::Dx), clic(Comando::CopiaSx));
                 metti(segno("→"), Testo::CopiaDx, si(Lato::Sx), clic(Comando::CopiaDx));
                 metti(icona(Symbol::Refresh), Testo::Ricarica, !c.copio, clic(Comando::Ricarica));
@@ -1011,7 +1039,7 @@ impl Riscontro {
             if v.cartella {
                 nome.push('\\');
             }
-            let uguale = v.stato == Stato::Uguale;
+            let uguale = v.stato.uguale();
             let riga = Border::new()
                 .height(RIGA)
                 .background(match (c.scelte.contains(&i), uguale) {
@@ -1084,42 +1112,15 @@ impl Riscontro {
         }
     }
 
-    fn riassunto(c: &Cartelle) -> String {
-        let (mut n, mut errori) = ([0usize; 4], 0);
-        for v in &c.voci {
-            match v.stato {
-                Stato::Diverso | Stato::TipoDiverso => n[0] += 1,
-                Stato::SoloSx => n[1] += 1,
-                Stato::SoloDx => n[2] += 1,
-                Stato::Uguale => n[3] += 1,
-                Stato::Errore(_) => errori += 1,
-            }
-        }
-        let mut s = String::new();
-        if n[..3] == [0; 3] && errori == 0 {
-            s = format!("{} · ", t(Testo::CartelleUguali));
-        }
-        let n = n.map(|n| n.to_string());
-        s += &con(Testo::RiassuntoCartelle, &n.each_ref().map(String::as_str));
-        for (quanti, testo) in [(errori, Testo::NErrori), (c.esclusi, Testo::NEsclusi)] {
-            if quanti > 0 {
-                s += &format!(" · {}", con(testo, &[&quanti.to_string()]));
-            }
-        }
-        s
-    }
-
     fn stato(&self, vista: &mut ViewContext<Self>) -> View {
-        let casella = |testo: Testo, si: bool, cambia: Callback<bool>| {
-            CheckBox::new().is_checked(si).on_is_checked_changed(cambia).content(t(testo))
-        };
         let (testo, scelte): (String, View) = match &self.contenuto {
             Contenuto::Testo(f) => {
                 let testo = match (f.c.esito(), f.corrente) {
                     (Esito::Differenze(n), Some(i)) => {
-                        con(Testo::DiN, &[&(i + 1).to_string(), &n.to_string()])
+                        let quale = con(Testo::DiN, &[&(i + 1).to_string(), &n.to_string()]);
+                        format!("{quale} · {TASTI}")
                     }
-                    (Esito::Differenze(n), None) => n_differenze(n),
+                    (Esito::Differenze(n), None) => format!("{} · {TASTI}", n_differenze(n)),
                     (Esito::Uguali, _) => t(Testo::Uguali).into(),
                     (Esito::CambiaFormato, _) => t(Testo::CambiaFormato).into(),
                     (Esito::UgualiIgnorando, _) => t(Testo::UgualiIgnorando).into(),
@@ -1130,8 +1131,8 @@ impl Riscontro {
                     .spacing(12.0)
                     .grid_column(1)
                     .children((
-                        casella(Testo::IgnoraSpazi, o.ignora_spazi, vista.callback(Messaggio::IgnoraSpazi)),
-                        casella(
+                        Self::casella(Testo::IgnoraSpazi, o.ignora_spazi, vista.callback(Messaggio::IgnoraSpazi)),
+                        Self::casella(
                             Testo::IgnoraMaiuscole,
                             o.ignora_maiuscole,
                             vista.callback(Messaggio::IgnoraMaiuscole),
@@ -1140,12 +1141,36 @@ impl Riscontro {
                 (testo, scelte)
             }
             Contenuto::Cartelle(c) if c.lavoro.is_none() => {
-                let scelte = StackPanel::new().grid_column(1).children((casella(
-                    Testo::MostraUguali,
-                    c.mostra_uguali,
-                    vista.callback(Messaggio::MostraUguali),
-                ),));
-                (Self::riassunto(c), scelte)
+                let ce_ne = c.voci.iter().any(|v| !v.stato.uguale());
+                let tasti = if ce_ne { format!(" · {TASTI}") } else { String::new() };
+                let testo = riassunto(c.voci.iter().map(|v| &v.stato), c.esclusi) + &tasti;
+                let o = self.opzioni;
+                let casella = |testo, si, cambia| -> View {
+                    // Durante una copia l'elenco non si rifà.
+                    CheckBox::new()
+                        .is_checked(si)
+                        .is_enabled(!c.copio)
+                        .on_is_checked_changed(cambia)
+                        .content(t(testo))
+                };
+                let scelte = StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(12.0)
+                    .grid_row(1)
+                    .children((
+                        casella(Testo::MostraUguali, c.mostra_uguali, vista.callback(Messaggio::MostraUguali)),
+                        casella(Testo::IgnoraACapo, c.ignora.a_capo, vista.callback(Messaggio::IgnoraACapo)),
+                        casella(Testo::IgnoraSpazi, o.ignora_spazi, vista.callback(Messaggio::IgnoraSpazi)),
+                        casella(
+                            Testo::IgnoraMaiuscole,
+                            o.ignora_maiuscole,
+                            vista.callback(Messaggio::IgnoraMaiuscole),
+                        ),
+                    ));
+                return Grid::new()
+                    .rows([GridLength::STAR, GridLength::Pixel(SCELTE)])
+                    .margin(Thickness::new(8.0, 0.0, 8.0, 0.0))
+                    .children((Self::testo_corto(testo), scelte));
             }
             _ => return View::empty(),
         };
@@ -1411,13 +1436,20 @@ impl Component for Riscontro {
                     Self::fuoco(tentativi - 1, contesto);
                 }
             }
+            Messaggio::IgnoraACapo(si) => {
+                if let Contenuto::Cartelle(c) = &mut self.contenuto {
+                    c.ignora.a_capo = si;
+                    impostazioni::ricorda_ignora(c.ignora);
+                    self.confronta_cartelle(contesto);
+                }
+            }
             Messaggio::IgnoraSpazi(si) => {
                 self.opzioni.ignora_spazi = si;
-                self.opzioni_cambiate();
+                self.opzioni_cambiate(contesto);
             }
             Messaggio::IgnoraMaiuscole(si) => {
                 self.opzioni.ignora_maiuscole = si;
-                self.opzioni_cambiate();
+                self.opzioni_cambiate(contesto);
             }
             Messaggio::MostraUguali(si) => {
                 impostazioni::ricorda_mostra_uguali(si);
@@ -1501,7 +1533,7 @@ impl Component for Riscontro {
                         GridLength::Pixel(BARRA),
                         GridLength::Pixel(TESTA),
                         GridLength::STAR,
-                        GridLength::Pixel(STATO),
+                        GridLength::Pixel(self.fondo()),
                     ])
                     .children((
                         barra,

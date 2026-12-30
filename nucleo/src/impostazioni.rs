@@ -3,7 +3,7 @@
 use rustbox::impostazioni::Ini;
 
 use crate::Opzioni;
-use crate::cartelle::Esclusioni;
+use crate::cartelle::{Esclusioni, Ignora};
 
 /// I nomi che nel confronto delle cartelle si saltano, se nel file non c'è scritto altro.
 pub const ESCLUDI: &str = ".git;.svn;.hg";
@@ -25,6 +25,18 @@ pub fn ricorda_opzioni(o: Opzioni) {
     i.scrivi_sì_o_no("ignora_spazi", o.ignora_spazi);
     i.scrivi_sì_o_no("ignora_maiuscole", o.ignora_maiuscole);
     // Se non si può scrivere si perde solo la scelta.
+    let _ = i.salva();
+}
+
+/// Che cosa non conta nel confronto delle cartelle: spazi e maiuscole sono le stesse scelte dei file.
+pub fn ignora() -> Ignora {
+    Ignora { a_capo: ini().sì_o_no("ignora_a_capo", false), testo: opzioni() }
+}
+
+pub fn ricorda_ignora(g: Ignora) {
+    ricorda_opzioni(g.testo);
+    let mut i = ini();
+    i.scrivi_sì_o_no("ignora_a_capo", g.a_capo);
     let _ = i.salva();
 }
 

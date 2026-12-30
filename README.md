@@ -21,7 +21,9 @@ Fa parte di **Rustbox**, una raccolta di programmini in Rust: la lingua si scegl
 - **Codifica e a capo restano quelli di ogni file** (UTF-8 con o senza BOM, UTF-16 con BOM,
   Windows-1252; LF, CRLF, CR, anche mescolati): le righe non toccate tornano identiche, byte per
   byte. Le righe copiate prendono gli a capo del file di arrivo.
-- Si possono ignorare gli spazi, e le maiuscole.
+- Si possono ignorare gli spazi (tab compresi) e le maiuscole, e tra cartelle anche gli a capo: un
+  file di testo diverso solo in quello conta come uguale, e si vede con «Mostra anche i file
+  uguali». Tra due file gli a capo diversi non sono mai differenze: lo dice la riga in fondo.
 - `riscontro A B` confronta subito, e va bene anche per `git difftool`:
 
   ```sh
@@ -42,7 +44,7 @@ Fa parte di **Rustbox**, una raccolta di programmini in Rust: la lingua si scegl
 
 | Cosa | Come |
 |---|---|
-| Differenza seguente, precedente | Alt+↓, Alt+↑ (o F8, Maiusc+F8) |
+| Differenza seguente, precedente (tra cartelle: il file) | Alt+↓, Alt+↑ (o F8, Maiusc+F8) |
 | Copiare a destra, a sinistra | Alt+→, Alt+←, o le frecce tra le due colonne |
 | Annulla, ripeti | Ctrl+Z, Ctrl+Y |
 | Salvare le parti cambiate | Ctrl+S |

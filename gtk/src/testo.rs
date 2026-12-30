@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::glib;
-use riscontro_nucleo::lingua::{con, n_differenze};
+use riscontro_nucleo::lingua::{TASTI, con, n_differenze};
 use riscontro_nucleo::sintassi::{Colori, Pittore, Tratti};
 use riscontro_nucleo::{
     Cambio, Confronto, Documento, ErroreSalva, Esito, Fine, Lato, Opzioni, Testo, impostazioni, parole, t,
@@ -529,8 +529,10 @@ impl Pagina {
         }
         let quante = c.blocchi().len();
         self.stato.set_text(&match (c.esito(), quale) {
-            (Esito::Differenze(n), Some(i)) => con(Testo::DiN, &[&(i + 1).to_string(), &n.to_string()]),
-            (Esito::Differenze(n), None) => n_differenze(n),
+            (Esito::Differenze(n), Some(i)) => {
+                format!("{} · {TASTI}", con(Testo::DiN, &[&(i + 1).to_string(), &n.to_string()]))
+            }
+            (Esito::Differenze(n), None) => format!("{} · {TASTI}", n_differenze(n)),
             (Esito::Uguali, _) => t(Testo::Uguali).into(),
             (Esito::CambiaFormato, _) => t(Testo::CambiaFormato).into(),
             (Esito::UgualiIgnorando, _) => t(Testo::UgualiIgnorando).into(),

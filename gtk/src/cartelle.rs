@@ -11,8 +11,8 @@ use std::time::{Duration, SystemTime};
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use riscontro_nucleo::cartelle::{Avanzamento, Stato, Voce, confronta, riguarda};
-use riscontro_nucleo::lingua::con;
+use riscontro_nucleo::cartelle::{Avanzamento, Ignora, Stato, Voce, confronta, riguarda};
+use riscontro_nucleo::lingua::{TASTI, con, riassunto};
 use riscontro_nucleo::{Lato, Testo, impostazioni, scrivi, t};
 
 use crate::finestra::{abilita, chiedi, errore, nuova};
@@ -22,11 +22,13 @@ pub struct Pagina {
     finestra: gtk::ApplicationWindow,
     cartelle: [PathBuf; 2],
     voci: gio::ListStore,
+    tabella: gtk::ColumnView,
     filtro: gtk::CustomFilter,
     scelte: gtk::MultiSelection,
     stato: gtk::Label,
     conto: gtk::Label,
     mostra_uguali: Rc<Cell<bool>>,
+    ignora: Cell<Ignora>,
     esclusi: Cell<usize>,
     lavoro: RefCell<Option<Arc<Avanzamento>>>,
     /// I file aperti in un'altra finestra: tornando qui si riguardano.
@@ -40,6 +42,7 @@ fn voce(o: &glib::Object) -> std::cell::Ref<'_, Voce> {
 fn nome_stato(s: &Stato) -> &'static str {
     t(match s {
         Stato::Uguale => Testo::StatoUguale,
+        Stato::UgualeIgnorando => Testo::StatoIgnorando,
         Stato::Diverso => Testo::StatoDiverso,
         Stato::SoloSx => Testo::StatoSoloSx,
         Stato::SoloDx => Testo::StatoSoloDx,
@@ -76,7 +79,7 @@ fn colonna(titolo: &str, testo: fn(&Voce) -> String) -> gtk::ColumnViewColumn {
                 Stato::Errore(e) => Some(e),
                 _ => None,
             });
-            if v.stato == Stato::Uguale {
+            if v.stato.uguale() {
                 l.add_css_class("dim-label");
             } else {
                 l.remove_css_class("dim-label");
@@ -96,7 +99,7 @@ impl Pagina {
         let mostra_uguali = Rc::new(Cell::new(impostazioni::mostra_uguali()));
         let voci = gio::ListStore::new::<glib::BoxedAnyObject>();
         let mostra = mostra_uguali.clone();
-        let filtro = gtk::CustomFilter::new(move |o| mostra.get() || voce(o).stato != Stato::Uguale);
+        let filtro = gtk::CustomFilter::new(move |o| mostra.get() || !voce(o).stato.uguale());
         let filtrate = gtk::FilterListModel::new(Some(voci.clone()), Some(filtro.clone()));
         let tabella = gtk::ColumnView::new(None::<gtk::SelectionModel>);
         let ordinate = gtk::SortListModel::new(Some(filtrate), tabella.sorter());
@@ -165,11 +168,13 @@ impl Pagina {
             finestra: finestra.clone(),
             cartelle: [sx, dx],
             voci,
+            tabella: tabella.clone(),
             filtro,
             scelte,
             stato,
             conto,
             mostra_uguali,
+            ignora: Cell::new(impostazioni::ignora()),
             esclusi: Cell::new(0),
             lavoro: RefCell::new(None),
             aperti: RefCell::default(),
@@ -229,7 +234,8 @@ impl Pagina {
             let [sx, dx] = p.cartelle.clone();
             let l = lavoro.clone();
             let via = impostazioni::esclusioni();
-            let esito = gio::spawn_blocking(move || confronta(&sx, &dx, &via, &l)).await;
+            let ignora = p.ignora.get();
+            let esito = gio::spawn_blocking(move || confronta(&sx, &dx, &via, ignora, &l)).await;
             // Fermato, o ripartito da capo: questo risultato non serve più.
             if lavoro.ferma.load(Ordering::Relaxed) {
                 return;
@@ -249,34 +255,43 @@ impl Pagina {
         });
     }
 
+    /// Che cosa non conta: i file vanno riletti.
+    pub fn ignora(self: &Rc<Self>, ignora: Ignora) {
+        if self.ignora.replace(ignora) != ignora {
+            self.ricarica();
+        }
+    }
+
     pub fn mostra_uguali(&self, si: bool) {
         self.mostra_uguali.set(si);
         self.filtro.changed(gtk::FilterChange::Different);
     }
 
     fn riassumi(&self) {
-        let (mut n, mut errori) = ([0usize; 4], 0);
-        for o in self.voci.iter::<glib::Object>().flatten() {
-            match voce(&o).stato {
-                Stato::Diverso | Stato::TipoDiverso => n[0] += 1,
-                Stato::SoloSx => n[1] += 1,
-                Stato::SoloDx => n[2] += 1,
-                Stato::Uguale => n[3] += 1,
-                Stato::Errore(_) => errori += 1,
-            }
+        let voci: Vec<_> = self.voci.iter::<glib::Object>().flatten().map(|o| voce(&o).stato.clone()).collect();
+        let ce_ne = voci.iter().any(|s| !s.uguale());
+        let tasti = if ce_ne { format!(" · {TASTI}") } else { String::new() };
+        self.stato.set_text(&(riassunto(voci.iter(), self.esclusi.get()) + &tasti));
+        abilita(&self.finestra, "precedente", ce_ne);
+        abilita(&self.finestra, "successiva", ce_ne);
+    }
+
+    /// Sceglie la prossima voce diversa, o quella prima, nell'ordine in cui si vedono.
+    pub fn muovi(&self, avanti: bool) {
+        let scelte = self.scelte.selection();
+        let diversa = |i: &u32| self.scelte.item(*i).is_some_and(|o| !voce(&o).stato.uguale());
+        let quante = self.scelte.n_items();
+        let quale = if avanti {
+            let da = if scelte.is_empty() { 0 } else { scelte.maximum() + 1 };
+            (da..quante).find(diversa)
+        } else {
+            let fino = if scelte.is_empty() { quante } else { scelte.minimum() };
+            (0..fino).rev().find(diversa)
+        };
+        if let Some(i) = quale {
+            let come = gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT;
+            self.tabella.scroll_to(i, None, come, None);
         }
-        let mut s = String::new();
-        if n[..3] == [0; 3] && errori == 0 {
-            s = format!("{} · ", t(Testo::CartelleUguali));
-        }
-        let n = n.map(|n| n.to_string());
-        s += &con(Testo::RiassuntoCartelle, &n.each_ref().map(String::as_str));
-        for (quanti, testo) in [(errori, Testo::NErrori), (self.esclusi.get(), Testo::NEsclusi)] {
-            if quanti > 0 {
-                s += &format!(" · {}", con(testo, &[&quanti.to_string()]));
-            }
-        }
-        self.stato.set_text(&s);
     }
 
     fn scelte(&self) -> Vec<Voce> {
@@ -333,7 +348,7 @@ impl Pagina {
         let dove = self.voci.iter::<glib::Object>().flatten().position(|o| voce(&o).percorso == *percorso);
         let Some(i) = dove.map(|i| i as u32) else { return };
         let [sx, dx] = &self.cartelle;
-        match riguarda(sx, dx, percorso) {
+        match riguarda(sx, dx, percorso, self.ignora.get()) {
             Some(mut v) => {
                 if copiata && v.cartella {
                     v.stato = Stato::Uguale;

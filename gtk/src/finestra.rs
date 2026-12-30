@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
-use riscontro_nucleo::cartelle::stesso_contenuto;
+use riscontro_nucleo::cartelle::{Ignora, stesso_contenuto};
 use riscontro_nucleo::lingua::con;
 use riscontro_nucleo::{Codifica, Documento, ErroreApri, Lato, Opzioni, Testo, impostazioni, t};
 
@@ -208,8 +208,8 @@ pub fn nuova(app: &gtk::Application) -> Rc<Finestra> {
         campi,
         avviso,
         contenuto: RefCell::new(Contenuto::Inizio),
-        del_testo: vec![muovi.upcast(), indietro.upcast(), salva.upcast()],
-        delle_copie: vec![copie.upcast(), ricarica.upcast()],
+        del_testo: vec![indietro.upcast(), salva.upcast()],
+        delle_copie: vec![muovi.upcast(), copie.upcast(), ricarica.upcast()],
         menu,
         prossimo: Cell::new(0),
     });
@@ -338,8 +338,8 @@ impl Finestra {
             let f = f.clone();
             glib::spawn_future_local(async move { f.ricarica().await });
         });
-        azione("precedente", |f| f.sul_testo(|p| p.muovi(false)));
-        azione("successiva", |f| f.sul_testo(|p| p.muovi(true)));
+        azione("precedente", |f| f.muovi(false));
+        azione("successiva", |f| f.muovi(true));
         azione("tutto-dx", |f| f.sul_testo(|p| p.copia_tutto(Lato::Sx)));
         azione("tutto-sx", |f| f.sul_testo(|p| p.copia_tutto(Lato::Dx)));
         azione("annulla", |f| f.sul_testo(|p| p.annulla()));
@@ -355,8 +355,10 @@ impl Finestra {
             })
         });
 
-        let o = impostazioni::opzioni();
+        let g = impostazioni::ignora();
+        let o = g.testo;
         for (nome, valore) in [
+            ("ignora-a-capo", g.a_capo),
             ("ignora-spazi", o.ignora_spazi),
             ("ignora-maiuscole", o.ignora_maiuscole),
             ("mostra-uguali", impostazioni::mostra_uguali()),
@@ -391,6 +393,12 @@ impl Finestra {
                 p.mostra_uguali(si);
             }
         } else {
+            if let Contenuto::Cartelle(p) = &*self.contenuto.borrow() {
+                let ignora = Ignora { a_capo: self.acceso("ignora-a-capo"), testo: self.opzioni() };
+                impostazioni::ricorda_ignora(ignora);
+                p.ignora(ignora);
+                return;
+            }
             impostazioni::ricorda_opzioni(self.opzioni());
             self.sul_testo(|p| p.opzioni(self.opzioni()));
         }
@@ -403,6 +411,15 @@ impl Finestra {
             _ => return,
         };
         fai(&p);
+    }
+
+    fn muovi(&self, avanti: bool) {
+        self.sul_testo(|p| p.muovi(avanti));
+        let p = match &*self.contenuto.borrow() {
+            Contenuto::Cartelle(p) => p.clone(),
+            _ => return,
+        };
+        p.muovi(avanti);
     }
 
     fn copia(&self, da: Lato) {
@@ -438,6 +455,11 @@ impl Finestra {
             m.append_section(None, &ignora);
         } else {
             m.append(Some(t(Testo::MostraUguali)), Some("win.mostra-uguali"));
+            let ignora = gio::Menu::new();
+            ignora.append(Some(t(Testo::IgnoraACapo)), Some("win.ignora-a-capo"));
+            ignora.append(Some(t(Testo::IgnoraSpazi)), Some("win.ignora-spazi"));
+            ignora.append(Some(t(Testo::IgnoraMaiuscole)), Some("win.ignora-maiuscole"));
+            m.append_section(None, &ignora);
         }
         self.menu.set_menu_model(Some(&m));
     }
