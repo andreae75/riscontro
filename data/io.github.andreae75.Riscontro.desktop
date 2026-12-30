@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Riscontro
+Comment=Confronta e unisce file e cartelle
+Comment[en]=Compare and merge files and folders
+Comment[de]=Dateien und Ordner vergleichen und zusammenführen
+Comment[es]=Compara y combina archivos y carpetas
+Comment[fr]=Compare et fusionne des fichiers et des dossiers
+Comment[pt]=Compara e junta ficheiros e pastas
+Exec=riscontro %F
+Icon=io.github.andreae75.Riscontro
+Terminal=false
+Categories=Utility;Development;
+Keywords=diff;merge;confronto;differenze;winmerge;
+StartupNotify=true

@@ -1,0 +1,16 @@
+[package]
+name = "riscontro-gtk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Riscontro per Linux: confronta e unisce file e cartelle in GTK4"
+
+[[bin]]
+name = "riscontro"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+riscontro-nucleo = { path = "../nucleo" }
+rustbox = { git = "https://github.com/andreae75/rustbox" }
+gtk = { version = "0.11.5", package = "gtk4", features = ["v4_12"] }
+pangocairo = "0.22"

@@ -1,0 +1,183 @@
+//! Il confronto di due cartelle: le voci, quelle scelte, e la copia da una parte all'altra.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use riscontro_nucleo::cartelle::{Avanzamento, Elenco, Stato, Voce, riguarda};
+use riscontro_nucleo::{Lato, impostazioni, scrivi};
+
+use crate::sistema;
+
+pub struct Cartelle {
+    pub cartelle: [PathBuf; 2],
+    pub voci: Vec<Voce>,
+    pub esclusi: usize,
+    pub mostra_uguali: bool,
+    /// Le voci che si vedono: posizioni in `voci`.
+    pub viste: Vec<usize>,
+    pub prima: usize,
+    pub quante: usize,
+    /// Posizioni in `viste`.
+    pub cursore: usize,
+    ancora: usize,
+    pub scelte: BTreeSet<usize>,
+    /// Il confronto in corso.
+    pub lavoro: Option<Arc<Avanzamento>>,
+    pub copio: bool,
+    aperti: BTreeSet<PathBuf>,
+}
+
+/// Com'è andata una copia.
+#[derive(Clone, Debug, Default)]
+pub struct Copiati {
+    pub fatti: Vec<PathBuf>,
+    /// Da sovrascrivere, ma senza Cestino: si chiede di nuovo.
+    pub senza: Vec<(PathBuf, bool)>,
+    pub errori: Vec<(PathBuf, String)>,
+}
+
+/// Copia le voci; `true` accanto a quelle che dall'altra parte ci sono già.
+pub fn copia(mia: &Path, sua: &Path, lavori: Vec<(PathBuf, bool)>, cestino: bool) -> Copiati {
+    let mut c = Copiati::default();
+    for (p, c_e) in lavori {
+        let arrivo = sua.join(&p);
+        if c_e && cestino && !sistema::cestina(&arrivo) {
+            c.senza.push((p, true));
+            continue;
+        }
+        match scrivi::copia(&mia.join(&p), &arrivo) {
+            Ok(()) => c.fatti.push(p),
+            Err(e) => c.errori.push((p, e.to_string())),
+        }
+    }
+    c
+}
+
+impl Cartelle {
+    pub fn nuove(sx: PathBuf, dx: PathBuf, quante: usize) -> Self {
+        Cartelle {
+            cartelle: [sx, dx],
+            voci: Vec::new(),
+            esclusi: 0,
+            mostra_uguali: impostazioni::mostra_uguali(),
+            viste: Vec::new(),
+            prima: 0,
+            quante,
+            cursore: 0,
+            ancora: 0,
+            scelte: BTreeSet::new(),
+            lavoro: None,
+            copio: false,
+            aperti: BTreeSet::new(),
+        }
+    }
+
+    pub fn riempi(&mut self, e: Elenco) {
+        self.voci = e.voci;
+        self.esclusi = e.esclusi;
+        self.filtra();
+    }
+
+    /// Rifà l'elenco di quelle che si vedono; le scelte ricominciano.
+    pub fn filtra(&mut self) {
+        self.viste = (0..self.voci.len())
+            .filter(|i| self.mostra_uguali || self.voci[*i].stato != Stato::Uguale)
+            .collect();
+        self.scelte.clear();
+        self.cursore = self.cursore.min(self.viste.len().saturating_sub(1));
+        self.ancora = self.cursore;
+        self.scorri_a(self.prima);
+    }
+
+    pub fn scorri_a(&mut self, prima: usize) {
+        self.prima = prima.min(self.viste.len().saturating_sub(self.quante));
+    }
+
+    pub fn scorri(&mut self, di: isize) {
+        self.scorri_a(self.prima.saturating_add_signed(di));
+    }
+
+    /// Clic o frecce: Ctrl aggiunge e toglie, Maiusc sceglie fino a qui.
+    pub fn scegli(&mut self, riga: usize, ctrl: bool, maiusc: bool) {
+        if self.viste.is_empty() {
+            return;
+        }
+        let riga = riga.min(self.viste.len() - 1);
+        self.cursore = riga;
+        if maiusc {
+            self.scelte = (self.ancora.min(riga)..=self.ancora.max(riga)).collect();
+        } else {
+            self.ancora = riga;
+            if !ctrl {
+                self.scelte.clear();
+                self.scelte.insert(riga);
+            } else if !self.scelte.remove(&riga) {
+                self.scelte.insert(riga);
+            }
+        }
+        if riga < self.prima {
+            self.prima = riga;
+        } else if riga >= self.prima + self.quante {
+            self.scorri_a(riga + 1 - self.quante);
+        }
+    }
+
+    pub fn scegli_tutto(&mut self) {
+        self.scelte = (0..self.viste.len()).collect();
+    }
+
+    /// Le voci scelte che da una parte ci sono e dall'altra no, o sono diverse.
+    pub fn da_copiare(&self, da: Lato) -> Vec<(PathBuf, bool)> {
+        let solo_mia = if da == Lato::Sx { Stato::SoloSx } else { Stato::SoloDx };
+        self.scelte
+            .iter()
+            .filter_map(|i| self.voci.get(*self.viste.get(*i)?))
+            .filter(|v| v.stato == Stato::Diverso || v.stato == solo_mia)
+            .map(|v| (v.percorso.clone(), v.stato == Stato::Diverso))
+            .collect()
+    }
+
+    /// I due file della riga del cursore, da aprire in un'altra finestra.
+    pub fn apri(&mut self) -> Option<[PathBuf; 2]> {
+        let v = self.voci.get(*self.viste.get(self.cursore)?)?;
+        if v.cartella {
+            return None;
+        }
+        self.aperti.insert(v.percorso.clone());
+        Some(self.cartelle.each_ref().map(|c| c.join(&v.percorso)))
+    }
+
+    /// Tornando qui dai file aperti: sono cambiati?
+    pub fn riguarda_aperti(&mut self) {
+        // Le finestre dei file possono essere ancora aperte: si riguardano a ogni ritorno.
+        let aperti = self.aperti.clone();
+        self.riguarda(aperti.iter(), false);
+    }
+
+    /// Rifà alcune voci. Una cartella appena copiata tutta intera è uguale.
+    pub fn riguarda<'a>(&mut self, quali: impl Iterator<Item = &'a PathBuf>, copiate: bool) {
+        let mut cambiato = false;
+        for p in quali {
+            let Some(i) = self.voci.iter().position(|v| v.percorso == *p) else { continue };
+            let nuova = riguarda(&self.cartelle[0], &self.cartelle[1], p);
+            match nuova {
+                Some(mut v) => {
+                    if copiate && v.cartella {
+                        v.stato = Stato::Uguale;
+                    }
+                    cambiato |= v.stato != self.voci[i].stato;
+                    self.voci[i] = v;
+                }
+                None => {
+                    self.voci.remove(i);
+                    cambiato = true;
+                }
+            }
+        }
+        // Le scelte si perdono solo se l'elenco è cambiato davvero.
+        if cambiato {
+            self.filtra();
+        }
+    }
+}

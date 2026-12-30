@@ -1,0 +1,91 @@
+# Riscontro
+
+Confronta due file di testo o due cartelle, mette le differenze una di fronte all'altra e le
+copia da una parte all'altra. Un lavoro solo, alla maniera di WinMerge.
+
+Fa parte di **Rustbox**, una raccolta di programmini in Rust: la lingua si sceglie nella
+[Plancia](https://github.com/andreae75/plancia), altrimenti è quella del sistema.
+
+## Che cosa fa
+
+- **File**: due colonne che scorrono insieme, con le righe allineate e le parole diverse
+  evidenziate. Si scrive da tutte e due le parti. A sinistra, una mappa di tutto il file.
+  (Su Windows si scrive una riga alla volta.)
+- **Cartelle**: l'elenco dei file diversi o presenti da una parte sola, sottocartelle comprese,
+  confrontando il contenuto. Doppio clic apre i due file; se da una parte manca, si parte da un
+  file vuoto, che nasce quando si salva.
+- **Codifica e a capo restano quelli di ogni file** (UTF-8 con o senza BOM, UTF-16 con BOM,
+  Windows-1252; LF, CRLF, CR, anche mescolati): le righe non toccate tornano identiche, byte per
+  byte. Le righe copiate prendono gli a capo del file di arrivo.
+- Si possono ignorare gli spazi, e le maiuscole.
+- `riscontro A B` confronta subito, e va bene anche per `git difftool`:
+
+  ```sh
+  git config --global diff.tool riscontro
+  git config --global difftool.riscontro.cmd 'riscontro "$LOCAL" "$REMOTE"'
+  ```
+
+## Per non perdere niente
+
+- Un file si scrive prima con un nome provvisorio e poi prende il posto di quello vecchio.
+- Se un altro programma ha cambiato il file nel frattempo, Riscontro lo dice prima di salvare.
+- Se la codifica del file non ha un carattere, non salva e dice quale.
+- Tra cartelle, prima di sovrascrivere chiede, e la versione vecchia va nel Cestino. Dove il
+  Cestino non c'è (certi dischi di rete) lo dice e chiede di nuovo.
+- Non cancella mai: un file che c'è da una parte sola si può solo copiare dall'altra.
+
+## Comandi
+
+| Cosa | Come |
+|---|---|
+| Differenza seguente, precedente | Alt+↓, Alt+↑ (o F8, Maiusc+F8) |
+| Copiare a destra, a sinistra | Alt+→, Alt+←, o le frecce tra le due colonne |
+| Annulla, ripeti | Ctrl+Z, Ctrl+Y |
+| Salvare le parti cambiate | Ctrl+S |
+| Ricaricare | F5 |
+| Nuovo confronto | Ctrl+N |
+| Chiudere | Ctrl+W o Ctrl+Q |
+
+Su Windows, nel confronto di due file, le frecce spostano il cursore tra righe e colonne, e in più:
+
+| Cosa | Come |
+|---|---|
+| Scrivere nella riga | Invio, F2, o un clic sulla riga già scelta |
+| Finire, rinunciare | Invio, Esc |
+| Aggiungere una riga sotto, togliere la riga | Ins, Canc |
+| Andare di lato nelle righe lunghe | Maiusc+rotella |
+
+Le scelte stanno in `~/.config/riscontro/impostazioni.ini` (Windows:
+`%APPDATA%\riscontro\impostazioni.ini`). Lì si cambiano anche i nomi che nel
+confronto delle cartelle si saltano: di partenza `escludi=.git;.svn;.hg`, e `*` vale per
+qualunque cosa (`*.tmp`). Quanti ne ha saltati è scritto in fondo all'elenco.
+
+## Cosa non fa
+
+- Non confronta tre file, immagini, Word, Excel o PDF. Dei file che non sono testo, o più grandi di
+  64 MB, dice solo se sono uguali.
+- Non segue i collegamenti simbolici: confronta dove puntano.
+- Se due righe diverse hanno altezze diverse (per esempio per un'emoji da una parte sola),
+  l'allineamento sotto può sballare di qualche pixel.
+- Su Windows il carattere non è a larghezza fissa: la libreria della finestra (windows-reactor)
+  non lo permette ancora.
+
+## Installazione
+
+**Windows** (WinUI 3): `cargo build --release -p riscontro-winui` produce un solo `Riscontro.exe` in
+`target\release`, che usa il Windows App Runtime 2 già installato.
+
+**Linux** (GTK4): `./installa.sh` lo installa per l'utente in `~/.local`, senza sudo.
+
+## Provato
+
+**La finestra per Windows è una bozza**: passa il controllo di compilazione, ma non è ancora stata
+usata su un PC Windows. Meglio provarla su copie dei file.
+
+Quella per Linux su Ubuntu 26.04, in una sessione grafica di prova. Le prove automatiche (`cargo test`)
+controllano codifiche e a capo, le copie, annulla e ripeti (anche con centinaia di modifiche a
+caso), il salvataggio, i collegamenti, le cartelle e le esclusioni. Due file da 200.000 righe con
+2.000 differenze si aprono e si possono usare subito, ma GTK finisce di misurarli in una dozzina
+di secondi. Non sono stati provati: dischi di rete, testo ingrandito, lettore di schermo.
+
+Il codice è scritto con l'aiuto dell'IA (Claude). Licenza MIT.

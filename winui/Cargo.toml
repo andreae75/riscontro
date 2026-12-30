@@ -1,0 +1,34 @@
+[package]
+name = "riscontro-winui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Confronta e unisce file e cartelle"
+
+[[bin]]
+name = "Riscontro"
+path = "src/main.rs"
+
+[build-dependencies]
+winresource = "0.1"
+
+[dependencies]
+riscontro-nucleo = { path = "../nucleo" }
+
+[target.'cfg(windows)'.dependencies]
+rfd = "0.15"
+rustbox = { git = "https://github.com/andreae75/rustbox" }
+windows-reactor = "0.100"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Globalization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]

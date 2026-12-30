@@ -1,0 +1,352 @@
+//! Il confronto di due file di testo: che cosa si vede, dov'è il cursore, la riga che si scrive.
+//! WinUI non lascia scorrere un elenco da programma: qui si tiene la prima riga che si vede, e
+//! la finestra disegna solo quelle visibili.
+
+use std::ops::Range;
+
+use riscontro_nucleo::{Affiancata, Cambio, Confronto, Documento, Lato, Opzioni};
+
+/// Come si vede una riga: dal carattere `colonna` in poi, a pezzi, `true` quelli diversi.
+/// Gli spazi diventano spazi fissi, che WinUI non toglie in fondo ai pezzi.
+pub fn pezzi(testo: &str, diversi: &[Range<usize>], colonna: usize) -> Vec<(String, bool)> {
+    // Quello che sta di più in una finestra; il resto si vede andando di lato.
+    const MASSIMO: usize = 1000;
+    let mut v: Vec<(String, bool)> = Vec::new();
+    let mut resto = diversi.iter().peekable();
+    for (i, c) in testo.char_indices().skip(colonna).take(MASSIMO) {
+        while resto.next_if(|r| r.end <= i).is_some() {}
+        let diverso = resto.peek().is_some_and(|r| r.contains(&i));
+        if v.last().is_none_or(|u| u.1 != diverso) {
+            v.push((String::new(), diverso));
+        }
+        if let Some((s, _)) = v.last_mut() {
+            match c {
+                '\t' => s.push_str(&"\u{a0}".repeat(8)),
+                ' ' => s.push('\u{a0}'),
+                c if c.is_control() => s.push('\u{fffd}'),
+                c => s.push(c),
+            }
+        }
+    }
+    v
+}
+
+pub struct Scrivo {
+    pub lato: Lato,
+    /// La riga affiancata.
+    pub riga: usize,
+    pub testo: String,
+    originale: String,
+}
+
+pub struct Foglio {
+    pub c: Confronto,
+    pub righe: Vec<Affiancata>,
+    /// La prima riga che si vede, e quante ce ne stanno.
+    pub prima: usize,
+    pub quante: usize,
+    /// Quanti caratteri si sono lasciati a sinistra.
+    pub colonna: usize,
+    pub corrente: Option<usize>,
+    pub cursore: (Lato, usize),
+    pub scrivo: Option<Scrivo>,
+}
+
+impl Foglio {
+    pub fn nuovo(sx: Documento, dx: Documento, o: Opzioni, quante: usize) -> Self {
+        let mut f = Foglio {
+            c: Confronto::nuovo(sx, dx, o),
+            righe: Vec::new(),
+            prima: 0,
+            quante,
+            colonna: 0,
+            corrente: None,
+            cursore: (Lato::Dx, 0),
+            scrivo: None,
+        };
+        f.righe = f.c.affiancate();
+        f.muovi(true);
+        f
+    }
+
+    fn aggiorna(&mut self) {
+        self.righe = self.c.affiancate();
+        self.cursore.1 = self.cursore.1.min(self.righe.len().saturating_sub(1));
+        self.corrente = self.righe.get(self.cursore.1).and_then(|r| r.blocco);
+        self.scorri_a(self.prima);
+    }
+
+    pub fn scorri_a(&mut self, prima: usize) {
+        self.prima = prima.min(self.righe.len().saturating_sub(self.quante));
+    }
+
+    pub fn scorri(&mut self, di: isize) {
+        self.scorri_a(self.prima.saturating_add_signed(di));
+    }
+
+    pub fn di_lato(&mut self, di: isize) {
+        self.colonna = self.colonna.saturating_add_signed(di).min(100_000);
+    }
+
+    /// Porta il cursore su una riga, e la fa vedere.
+    pub fn vai(&mut self, lato: Lato, riga: usize) {
+        self.finisci();
+        let riga = riga.min(self.righe.len().saturating_sub(1));
+        self.cursore = (lato, riga);
+        self.corrente = self.righe.get(riga).and_then(|r| r.blocco);
+        self.mostra(riga);
+    }
+
+    fn mostra(&mut self, riga: usize) {
+        if riga < self.prima {
+            self.prima = riga;
+        } else if riga >= self.prima + self.quante {
+            self.scorri_a(riga + 1 - self.quante);
+        }
+    }
+
+    /// La differenza dopo quella scelta, o dopo il cursore; o quella prima.
+    pub fn muovi(&mut self, avanti: bool) {
+        self.finisci();
+        let qui = self.cursore.1;
+        let inizio = |b: usize| self.righe.iter().position(|r| r.blocco == Some(b));
+        let quale = match (self.corrente, avanti) {
+            (Some(b), true) => Some(b + 1).filter(|b| *b < self.c.blocchi().len()),
+            (Some(b), false) => b.checked_sub(1),
+            (None, true) => self.righe.iter().skip(qui).find_map(|r| r.blocco),
+            (None, false) => self.righe[..qui].iter().rev().find_map(|r| r.blocco),
+        };
+        // In fondo (o in cima) resta su quella che c'è.
+        let Some(riga) = quale.and_then(inizio) else { return };
+        self.corrente = quale;
+        self.cursore.1 = riga;
+        // Un terzo sotto il bordo, per vedere che cosa c'è prima.
+        if riga < self.prima || riga + 1 >= self.prima + self.quante {
+            self.scorri_a(riga.saturating_sub(self.quante / 3));
+        }
+    }
+
+    pub fn copia(&mut self, blocco: Option<usize>, da: Lato) {
+        self.finisci();
+        if let Some(k) = blocco.or(self.corrente).and_then(|b| self.c.copia(b, da)) {
+            self.fatto(k);
+        }
+    }
+
+    pub fn copia_tutto(&mut self, da: Lato) {
+        self.finisci();
+        if let Some(k) = self.c.copia_tutto(da) {
+            self.fatto(k);
+        }
+    }
+
+    pub fn annulla(&mut self) {
+        if let Some(k) = self.c.annulla() {
+            self.fatto(k);
+        }
+    }
+
+    pub fn ripeti(&mut self) {
+        if let Some(k) = self.c.ripeti() {
+            self.fatto(k);
+        }
+    }
+
+    pub fn opzioni(&mut self, o: Opzioni) {
+        self.finisci();
+        self.c.scegli_opzioni(o);
+        self.aggiorna();
+    }
+
+    fn fatto(&mut self, k: Cambio) {
+        self.aggiorna();
+        if let Some(r) = self.affiancata(k.lato, k.da) {
+            self.cursore.1 = r;
+            self.corrente = self.righe[r].blocco;
+            self.mostra(r);
+        }
+    }
+
+    /// La riga affiancata dove sta la riga `n` di un file.
+    fn affiancata(&self, lato: Lato, n: usize) -> Option<usize> {
+        self.righe.iter().position(|r| r.righe[lato.i()] == Some(n))
+    }
+
+    /// Dove finirebbe nel file una riga scritta nella riga affiancata `riga`.
+    fn posto(&self, lato: Lato, riga: usize) -> usize {
+        self.righe[..riga.min(self.righe.len())]
+            .iter()
+            .rev()
+            .find_map(|r| r.righe[lato.i()])
+            .map_or(0, |n| n + 1)
+    }
+
+    /// Comincia a scrivere nella riga del cursore. Dove c'è un vuoto si scrive una riga nuova.
+    pub fn comincia(&mut self) {
+        self.finisci();
+        let (lato, riga) = self.cursore;
+        let testo = match self.righe.get(riga).map(|r| r.righe[lato.i()]) {
+            Some(Some(n)) => self.c.documento(lato).righe[n].testo.clone(),
+            Some(None) => String::new(),
+            // Due file vuoti: non c'è nemmeno una riga.
+            None => return self.aggiungi(),
+        };
+        self.scrivo = Some(Scrivo { lato, riga, originale: testo.clone(), testo });
+        self.mostra(riga);
+    }
+
+    /// Quello che si è scritto va nel confronto.
+    pub fn finisci(&mut self) {
+        let Some(s) = self.scrivo.take() else { return };
+        if s.testo == s.originale {
+            return;
+        }
+        let quali = match self.righe.get(s.riga).and_then(|r| r.righe[s.lato.i()]) {
+            Some(n) => n..n + 1,
+            None => {
+                let p = self.posto(s.lato, s.riga);
+                p..p
+            }
+        };
+        if let Some(k) = self.c.riscrivi(s.lato, quali, Some(&s.testo)) {
+            self.fatto(k);
+        }
+    }
+
+    pub fn rinuncia(&mut self) {
+        self.scrivo = None;
+    }
+
+    /// Toglie la riga del cursore.
+    pub fn togli(&mut self) {
+        let (lato, riga) = self.cursore;
+        if let Some(n) = self.righe.get(riga).and_then(|r| r.righe[lato.i()])
+            && self.c.riscrivi(lato, n..n + 1, None).is_some()
+        {
+            self.aggiorna();
+        }
+    }
+
+    /// Una riga vuota sotto il cursore, pronta da scrivere.
+    pub fn aggiungi(&mut self) {
+        self.finisci();
+        let (lato, riga) = self.cursore;
+        let p = self.posto(lato, riga + 1);
+        if self.c.riscrivi(lato, p..p, Some("")).is_some() {
+            self.aggiorna();
+            if let Some(r) = self.affiancata(lato, p) {
+                self.cursore.1 = r;
+                self.comincia();
+            }
+        }
+    }
+
+    /// Dove sono le differenze in una mappa di `caselle`: gruppi di caselle vicine.
+    pub fn mappa(&self, caselle: usize) -> Vec<Range<usize>> {
+        let mut v: Vec<Range<usize>> = Vec::new();
+        for (i, r) in self.righe.iter().enumerate() {
+            if r.blocco.is_none() {
+                continue;
+            }
+            let da = i * caselle / self.righe.len();
+            let a = ((i + 1) * caselle / self.righe.len()).max(da + 1);
+            match v.last_mut() {
+                Some(u) if u.end >= da => u.end = u.end.max(a),
+                _ => v.push(da..a),
+            }
+        }
+        v
+    }
+
+    pub fn da_salvare(&self) -> bool {
+        Lato::TUTTI.iter().any(|l| self.c.modificato(*l))
+            || self.scrivo.as_ref().is_some_and(|s| s.testo != s.originale)
+    }
+}
+
+#[cfg(test)]
+mod prove {
+    use super::*;
+
+    fn foglio(a: &str, b: &str) -> Foglio {
+        let d = |t: &str| {
+            let p = std::env::temp_dir().join(format!("riscontro-f-{}-{:p}", std::process::id(), t));
+            std::fs::write(&p, t).unwrap();
+            let d = Documento::apri(&p).unwrap();
+            let _ = std::fs::remove_file(p);
+            d
+        };
+        Foglio::nuovo(d(a), d(b), Opzioni::default(), 5)
+    }
+
+    fn testo(f: &Foglio, l: Lato) -> String {
+        f.c.documento(l).testo_semplice()
+    }
+
+    #[test]
+    fn si_scrive_anche_nei_vuoti() {
+        let mut f = foglio("a\nb\nc\n", "a\nc\n");
+        assert_eq!(f.cursore, (Lato::Dx, 1));
+        f.comincia();
+        f.scrivo.as_mut().unwrap().testo = "B".into();
+        assert!(f.da_salvare());
+        f.finisci();
+        assert_eq!(testo(&f, Lato::Dx), "a\nB\nc\n");
+        f.aggiungi();
+        f.scrivo.as_mut().unwrap().testo = "in più".into();
+        f.vai(Lato::Sx, 0);
+        assert_eq!(testo(&f, Lato::Dx), "a\nB\nin più\nc\n");
+        f.togli();
+        assert_eq!(testo(&f, Lato::Sx), "b\nc\n");
+        while f.c.si_annulla() {
+            f.annulla();
+        }
+        assert_eq!((testo(&f, Lato::Sx), testo(&f, Lato::Dx)), ("a\nb\nc\n".into(), "a\nc\n".into()));
+        assert!(!f.da_salvare());
+    }
+
+    #[test]
+    fn i_pezzi_e_la_mappa() {
+        let p = |s: &str| s.replace('\u{a0}', "_");
+        let v = pezzi("è una prova", &[3..6, 7..12], 0);
+        let v: Vec<_> = v.iter().map(|(s, d)| (p(s), *d)).collect();
+        assert_eq!(v, [("è_".into(), false), ("una".into(), true), ("_".into(), false), ("prova".into(), true)]);
+        assert_eq!(p(&pezzi("a\tb", &[], 1)[0].0), "________b");
+        assert!(pezzi("abc", &[0..3], 9).is_empty());
+        assert_eq!(foglio("a\nb\nc\nd\n", "a\nX\nc\nY\n").mappa(8), [2..4, 6..8]);
+        assert!(foglio("", "").mappa(8).is_empty());
+    }
+
+    #[test]
+    fn regge_i_file_vuoti() {
+        let mut f = foglio("", "");
+        for avanti in [true, false] {
+            f.muovi(avanti);
+        }
+        f.vai(Lato::Sx, 9);
+        f.togli();
+        f.copia(None, Lato::Sx);
+        f.comincia();
+        f.scrivo.as_mut().unwrap().testo = "x".into();
+        f.finisci();
+        assert_eq!(testo(&f, Lato::Sx), "x\n");
+    }
+
+    #[test]
+    fn va_da_una_differenza_all_altra() {
+        let tante: String = (0..50).map(|i| format!("{i}\n")).collect();
+        let altre = tante.replace("\n20\n", "\nX\n").replace("\n40\n", "\nY\n");
+        let mut f = foglio(&tante, &altre);
+        assert_eq!(f.cursore.1, 20);
+        f.muovi(true);
+        assert_eq!(f.cursore.1, 40);
+        assert!((f.prima..f.prima + f.quante).contains(&40));
+        f.muovi(true);
+        assert_eq!(f.cursore.1, 40);
+        f.muovi(false);
+        assert_eq!(f.cursore.1, 20);
+        f.copia(None, Lato::Sx);
+        f.muovi(true);
+        assert_eq!(f.righe[f.cursore.1].righe, [Some(40), Some(40)]);
+    }
+}
