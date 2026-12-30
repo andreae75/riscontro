@@ -1014,8 +1014,13 @@ impl Riscontro {
                 let [r, g, b] = g.colore(self.scuro);
                 Color::argb(255, r, g, b)
             });
+            let mut testo = p.testo;
+            if testo.ends_with('\u{a0}') {
+                // WinUI non misura gli spazi in fondo, nemmeno quelli fissi.
+                testo.push('\u{2060}');
+            }
             let t = TextBlock::new()
-                .text(p.testo)
+                .text(testo)
                 .foreground_optional(colore)
                 .vertical_alignment(VerticalAlignment::Center);
             let b = Border::new().background(if p.diverso { PAROLA } else { NIENTE }).content(t);
