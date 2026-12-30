@@ -7,6 +7,7 @@ mod confronto;
 mod documento;
 pub mod impostazioni;
 pub mod lingua;
+pub mod riga;
 pub mod scrivi;
 pub mod sintassi;
 

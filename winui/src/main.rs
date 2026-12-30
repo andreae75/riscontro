@@ -4,6 +4,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod carattere;
+#[cfg(windows)]
 mod elenco;
 #[cfg(windows)]
 mod finestra;
@@ -14,8 +16,14 @@ mod foglio;
 mod sistema;
 
 #[cfg(windows)]
-fn main() {
+fn main() -> std::process::ExitCode {
+    let argomenti: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(r) = riscontro_nucleo::riga::risposta(&argomenti) {
+        sistema::scrivi_nel_terminale(&r.testo, r.errore());
+        return r.codice.into();
+    }
     finestra::avvia();
+    std::process::ExitCode::SUCCESS
 }
 
 #[cfg(not(windows))]

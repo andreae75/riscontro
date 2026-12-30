@@ -31,6 +31,28 @@ Fa parte di **Rustbox**, una raccolta di programmini in Rust: la lingua si scegl
   git config --global difftool.riscontro.cmd 'riscontro "$LOCAL" "$REMOTE"'
   ```
 
+- **Dal terminale, da uno script o da un'AI**: `riscontro --diff A B` scrive le differenze come testo,
+  senza finestra e senza toccare niente.
+
+## Dal terminale
+
+```sh
+riscontro --diff vecchio.rs nuovo.rs
+riscontro --diff --ignore-eol cartella1 cartella2
+riscontro --help
+```
+
+- Due file: il formato unificato di `diff -u`. Se cambiano anche la codifica o gli a capo lo dice
+  una prima riga che comincia con `#`.
+- Due cartelle: una riga per file, `different`, `only-left`, `only-right`, `type-differs` o `error`,
+  poi un tab e il percorso; in fondo il conto.
+- Esce con 0 se sono uguali, 1 se sono diversi, 2 se c'è un errore.
+- `--ignore-eol`, `--ignore-space` e `--ignore-case` ignorano a capo, spazi e maiuscole. Le scelte
+  fatte nella finestra qui non contano; i nomi esclusi delle cartelle sì.
+
+Su Windows serve anche `Riscontro.com` (vedi Installazione): la shell non aspetta i programmi con la
+finestra, e senza il testo può andare perso.
+
 ## Per non perdere niente
 
 - Un file si scrive prima con un nome provvisorio e poi prende il posto di quello vecchio.
@@ -74,13 +96,16 @@ qualunque cosa (`*.tmp`). Quanti ne ha saltati è scritto in fondo all'elenco.
 - Non segue i collegamenti simbolici: confronta dove puntano.
 - Se due righe diverse hanno altezze diverse (per esempio per un'emoji da una parte sola),
   l'allineamento sotto può sballare di qualche pixel.
-- Su Windows il carattere non è a larghezza fissa: la libreria della finestra (windows-reactor)
-  non lo permette ancora.
+- Su Windows il carattere è Consolas in tutta la finestra, e non si può cambiare.
 
 ## Installazione
 
-**Windows** (WinUI 3): `cargo build --release -p riscontro-winui` produce un solo `Riscontro.exe` in
-`target\release`, che usa il Windows App Runtime 2 già installato.
+**Windows** (WinUI 3): `cargo build --release -p riscontro-winui`, che usa il Windows App Runtime 2
+già installato. In `target\release` nascono due programmi, da mettere nella stessa cartella:
+
+- `Riscontro.exe`, la finestra;
+- `riscontro-terminale.exe`, da copiare con il nome `Riscontro.com`: scrivendo `riscontro` in un
+  terminale Windows sceglie quello.
 
 **Linux** (GTK4): `./installa.sh` lo installa per l'utente in `~/.local`, senza sudo.
 

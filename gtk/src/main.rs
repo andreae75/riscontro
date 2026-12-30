@@ -14,6 +14,17 @@ fn main() -> gtk::glib::ExitCode {
     use gtk::gio;
     use gtk::prelude::*;
 
+    let argomenti: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(r) = riscontro_nucleo::riga::risposta(&argomenti) {
+        use std::io::Write;
+        // Se chi legge ha già chiuso (`| head`) non è un errore.
+        let _ = if r.errore() {
+            std::io::stderr().write_all(r.testo.as_bytes())
+        } else {
+            std::io::stdout().write_all(r.testo.as_bytes())
+        };
+        return r.codice.into();
+    }
     // Ogni avvio è un programma a sé: `git difftool` aspetta che finisca, e intanto tiene i
     // suoi file provvisori.
     let app = gtk::Application::builder()

@@ -1227,6 +1227,10 @@ impl Component for Riscontro {
     type Message = Messaggio;
 
     fn create(_: &(), contesto: &ComponentContext<Self>) -> Self {
+        // Se non riesce resta il carattere di Windows: si legge lo stesso.
+        if let Err(e) = crate::carattere::fisso() {
+            eprintln!("Carattere: {e}");
+        }
         let comandi = Arc::new(Mutex::new(sistema::ascolta()));
         Self::aspetta(contesto, &comandi);
         contesto.spawn_background(|_| {

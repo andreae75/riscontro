@@ -25,10 +25,11 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, EnumChildWindows, EnumThreadWindows, GetForegroundWindow, GetWindowRect,
-    IsWindowVisible, MSG, MSLLHOOKSTRUCT, PM_REMOVE, PostMessageW, SetWindowsHookExW, WH_GETMESSAGE, WH_MOUSE_LL,
+    IsWindowVisible, MB_OK, MSG, MSLLHOOKSTRUCT, MessageBoxW, PM_REMOVE, PostMessageW,
+    SetWindowsHookExW, WH_GETMESSAGE, WH_MOUSE_LL,
     WM_ACTIVATE, WM_CLOSE, WM_DROPFILES, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NULL, WM_SYSKEYDOWN,
 };
-use windows::core::{BOOL, PCWSTR};
+use windows::core::{BOOL, HSTRING, PCWSTR};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Comando {
@@ -353,4 +354,41 @@ pub fn data(d: SystemTime) -> Option<String> {
         let giorno = String::from_utf16_lossy(&testo[..n as usize - 1]);
         format!("{giorno} {:02}:{:02}", qui.wHour, qui.wMinute)
     })
+}
+
+/// Un programma con la finestra parte senza terminale: si usa quello da cui è stato lanciato.
+/// Se non ce n'è uno (un collegamento, Esegui), il testo va in un messaggio.
+pub fn scrivi_nel_terminale(testo: &str, errore: bool) {
+    use std::io::Write;
+    use std::os::windows::io::IntoRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        SetStdHandle,
+    };
+
+    let quale = if errore { STD_ERROR_HANDLE } else { STD_OUTPUT_HANDLE };
+    // Con `| more` o `> file` l'uscita c'è già.
+    let gia = unsafe { GetStdHandle(quale) }.is_ok_and(|h| !h.is_invalid());
+    let pronta = gia
+        || unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok()
+            && std::fs::OpenOptions::new().read(true).write(true).open("CONOUT$").is_ok_and(|f| {
+                // Il terminale resta aperto fino alla fine del programma.
+                unsafe { SetStdHandle(quale, HANDLE(f.into_raw_handle())) }.is_ok()
+            });
+    // La shell non aspetta i programmi con la finestra e ha già scritto il suo invito: si va a capo.
+    let capo = if gia { "" } else { "\n" };
+    let testo = format!("{capo}{testo}");
+    if pronta {
+        // Se chi legge ha già chiuso (`| more`) non è un errore.
+        let _ = if errore {
+            std::io::stderr().write_all(testo.as_bytes())
+        } else {
+            std::io::stdout().write_all(testo.as_bytes())
+        };
+        return;
+    }
+    unsafe {
+        MessageBoxW(None, &HSTRING::from(testo.trim()), &HSTRING::from("Riscontro"), MB_OK);
+    }
 }
