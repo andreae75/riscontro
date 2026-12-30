@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use riscontro_nucleo::cartelle::{Avanzamento, Elenco, Stato, Voce, confronta, stesso_contenuto};
 use riscontro_nucleo::lingua::{con, n_differenze};
+use riscontro_nucleo::sintassi::{Colori, Pittore, Tratti};
 use riscontro_nucleo::{
     Codifica, Documento, ErroreApri, ErroreSalva, Esito, Lato, Opzioni, Testo, impostazioni, parole, t,
 };
@@ -93,6 +94,11 @@ enum Messaggio {
     Clic(Comando),
     Pronta,
     Misura(WindowSize),
+    Tema(ColorScheme),
+    /// I colori pronti; vuoto se il canale è chiuso.
+    Colori(Pacco<Vec<Colori>>),
+    /// L'ingranaggio: apre Plancia alla pagina di Riscontro.
+    Impostazioni,
     Campo(usize, String),
     Sfoglia(usize, bool),
     Scelto(usize, Option<PathBuf>),
@@ -137,6 +143,13 @@ struct Riscontro {
     ultimo_clic: Option<(usize, Instant)>,
     campo: ElementRef<TextBox>,
     comandi: Arc<Mutex<mpsc::Receiver<Comando>>>,
+    /// I colori del codice: la scelta sta in Plancia.
+    colora: bool,
+    scuro: bool,
+    pittore: Pittore,
+    colori: Arc<Mutex<mpsc::Receiver<Colori>>>,
+    /// La versione dell'ultima richiesta di colori: quelli delle precedenti si buttano.
+    chiesti: u64,
     /// Si è deciso di chiudere.
     esco: bool,
     /// Si chiude appena finita la copia in corso.
@@ -268,6 +281,55 @@ impl Riscontro {
             _ => Modo::Campi,
         };
         sistema::stato(modo, !self.esco && (self.da_salvare() || self.copio()));
+    }
+
+    // I colori del codice.
+
+    /// Se il testo è cambiato chiede i colori nuovi.
+    fn chiedi_colori(&mut self) {
+        let Contenuto::Testo(f) = &mut self.contenuto else { return };
+        if !self.colora || !std::mem::take(&mut f.testo_nuovo) {
+            return;
+        }
+        self.chiesti += 1;
+        for lato in Lato::TUTTI {
+            let d = f.c.documento(lato);
+            let righe = d.righe.iter().map(|r| r.testo.clone()).collect();
+            self.pittore.colora(lato, self.chiesti, &d.percorso, righe);
+        }
+    }
+
+    /// La scelta si rilegge quando la finestra torna davanti.
+    fn rileggi_scelte(&mut self) {
+        let si = impostazioni::colora_codice();
+        if si == self.colora {
+            return;
+        }
+        self.colora = si;
+        if let Contenuto::Testo(f) = &mut self.contenuto {
+            f.testo_nuovo = true;
+            if !si {
+                // Quelli ancora in arrivo non valgono più.
+                self.chiesti += 1;
+                for l in Lato::TUTTI {
+                    f.colori(l, Vec::new());
+                }
+            }
+        }
+    }
+
+    fn aspetta_colori(contesto: &ComponentContext<Self>, colori: &Arc<Mutex<mpsc::Receiver<Colori>>>) {
+        let colori = colori.clone();
+        contesto.spawn_background(move |_| {
+            let mut pronti = Vec::new();
+            if let Ok(rx) = colori.lock()
+                && let Ok(primo) = rx.recv()
+            {
+                pronti.push(primo);
+                pronti.extend(rx.try_iter());
+            }
+            Messaggio::Colori(pacco(pronti))
+        });
     }
 
     // Aprire, ricaricare, chiudere.
@@ -516,6 +578,7 @@ impl Riscontro {
             Comando::Rilasciati(file) => return self.rilasciati(file, contesto),
             Comando::Chiudi => return self.lascia(Dopo::Chiudi, contesto),
             Comando::Attivata => {
+                self.rileggi_scelte();
                 if let Contenuto::Cartelle(c) = &mut self.contenuto
                     && c.lavoro.is_none()
                     && !c.copio
@@ -686,6 +749,7 @@ impl Riscontro {
             }
             _ => {}
         }
+        metti(icona(Symbol::Setting), Testo::Impostazioni, true, Messaggio::Impostazioni);
         StackPanel::new()
             .orientation(Orientation::Horizontal)
             .spacing(2.0)
@@ -842,9 +906,18 @@ impl Riscontro {
             return [numero, campo.into()];
         }
         let testo = n.map_or("", |n| &f.c.documento(lato).righe[n].testo);
-        let pezzi = pezzi(testo, diversi, f.colonna).into_iter().enumerate().map(|(k, (s, diverso))| {
-            let t = TextBlock::new().text(s).vertical_alignment(VerticalAlignment::Center);
-            let b = Border::new().background(if diverso { PAROLA } else { NIENTE }).content(t);
+        let vuoto = Tratti::new();
+        let tratti = n.map_or(&vuoto, |n| f.tratti(lato, n));
+        let pezzi = pezzi(testo, diversi, tratti, f.colonna).into_iter().enumerate().map(|(k, p)| {
+            let colore = p.genere.map(|g| {
+                let [r, g, b] = g.colore(self.scuro);
+                Color::argb(255, r, g, b)
+            });
+            let t = TextBlock::new()
+                .text(p.testo)
+                .foreground_optional(colore)
+                .vertical_alignment(VerticalAlignment::Center);
+            let b = Border::new().background(if p.diverso { PAROLA } else { NIENTE }).content(t);
             KeyedView::new(k as u64, b)
         });
         let qui = f.cursore == (lato, i);
@@ -1135,6 +1208,9 @@ impl Component for Riscontro {
             std::thread::sleep(Duration::from_millis(250));
             Messaggio::Pronta
         });
+        let (pittore, colori) = Pittore::nuovo();
+        let colori = Arc::new(Mutex::new(colori));
+        Self::aspetta_colori(contesto, &colori);
         let mut r = Riscontro {
             contenuto: Contenuto::Inizio,
             campi: Default::default(),
@@ -1149,6 +1225,11 @@ impl Component for Riscontro {
             ultimo_clic: None,
             campo: ElementRef::new(),
             comandi,
+            colora: impostazioni::colora_codice(),
+            scuro: false,
+            pittore,
+            colori,
+            chiesti: 0,
             esco: false,
             esco_dopo: false,
         };
@@ -1187,6 +1268,27 @@ impl Component for Riscontro {
                         c.scorri(0);
                     }
                     _ => {}
+                }
+            }
+            Messaggio::Tema(t) => self.scuro = t == ColorScheme::Dark,
+            Messaggio::Colori(p) => {
+                let pronti = scarta(&p).unwrap_or_default();
+                // Vuoto solo se il canale si è chiuso.
+                if !pronti.is_empty() {
+                    for c in pronti {
+                        if let Contenuto::Testo(f) = &mut self.contenuto
+                            && c.versione == self.chiesti
+                            && !f.testo_nuovo
+                        {
+                            f.colori(c.lato, c.righe);
+                        }
+                    }
+                    Self::aspetta_colori(contesto, &self.colori);
+                }
+            }
+            Messaggio::Impostazioni => {
+                if !rustbox::plancia::apri("riscontro") {
+                    self.chiedi(Domanda::Errore(t(Testo::NonSiApre), "Plancia".into()));
                 }
             }
             Messaggio::Campo(i, s) => self.campi[i] = s,
@@ -1335,6 +1437,7 @@ impl Component for Riscontro {
                 }
             }
         }
+        self.chiedi_colori();
         self.segnala();
     }
 
@@ -1353,6 +1456,8 @@ impl Component for Riscontro {
         vista.window_visuals(WindowVisuals::new().client_size(1200.0, 800.0));
         let misura = vista.callback(Messaggio::Misura);
         vista.on_window_size(misura);
+        let tema = vista.callback(Messaggio::Tema);
+        vista.on_color_scheme(tema);
 
         let centro = match &self.contenuto {
             Contenuto::Inizio => self.inizio(vista),

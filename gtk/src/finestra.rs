@@ -196,6 +196,7 @@ pub fn nuova(app: &gtk::Application) -> Rc<Finestra> {
     barra.pack_start(&muovi);
     barra.pack_start(&copie);
     barra.pack_start(&indietro);
+    barra.pack_end(&bottone("emblem-system-symbolic", Testo::Impostazioni, "win.impostazioni"));
     barra.pack_end(&menu);
     barra.pack_end(&ricarica);
     barra.pack_end(&salva);
@@ -280,6 +281,23 @@ pub fn nuova(app: &gtk::Application) -> Rc<Finestra> {
         glib::Propagation::Proceed
     });
 
+    let debole = Rc::downgrade(&f);
+    f.finestra.connect_is_active_notify(move |w| {
+        if let Some(f) = debole.upgrade().filter(|_| w.is_active()) {
+            f.sul_testo(|p| p.rileggi_scelte());
+        }
+    });
+    if let Some(s) = gtk::Settings::default() {
+        for quale in ["gtk-application-prefer-dark-theme", "gtk-theme-name"] {
+            let debole = Rc::downgrade(&f);
+            s.connect_notify_local(Some(quale), move |_, _| {
+                if let Some(f) = debole.upgrade() {
+                    f.sul_testo(|p| p.ricolora());
+                }
+            });
+        }
+    }
+
     APERTE.with_borrow_mut(|a| a.push(f.clone()));
     f.barra();
     f.finestra.present();
@@ -309,6 +327,11 @@ impl Finestra {
         azione("nuovo", |f| {
             if let Some(app) = f.finestra.application() {
                 nuova(&app);
+            }
+        });
+        azione("impostazioni", |f| {
+            if !rustbox::plancia::apri("riscontro") {
+                errore(&f.finestra, t(Testo::NonSiApre), "Plancia");
             }
         });
         azione("ricarica", |f| {

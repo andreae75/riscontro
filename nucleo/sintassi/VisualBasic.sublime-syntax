@@ -1,0 +1,24 @@
+%YAML 1.2
+---
+# Scritta per Riscontro: Visual Basic, VBA e VBScript, solo quello che serve ai colori.
+name: Visual Basic
+file_extensions: [vb, vbs, bas, cls, frm, vba]
+scope: source.vb
+contexts:
+  main:
+    - match: "'.*$"
+      scope: comment.line.vb
+    - match: '(?i)(?:^|(?<=[\s:]))rem\b.*$'
+      scope: comment.line.vb
+    - match: '"(?:[^"]|"")*(?:"c?|$)'
+      scope: string.quoted.double.vb
+    - match: '(?i)\b(?:true|false|nothing|null|empty)\b'
+      scope: constant.language.vb
+    - match: '(?i)(?<=\bsub |\bfunction )\w+'
+      scope: entity.name.function.vb
+    - match: '(?i)(?<![.\w])(?:addhandler|addressof|and|andalso|as|byref|byval|call|case|catch|class|const|continue|declare|default|dim|do|each|else|elseif|end|endif|enum|erase|error|event|exit|explicit|finally|for|friend|function|get|global|goto|handles|if|implements|imports|in|inherits|interface|is|isnot|let|lib|like|loop|me|mod|module|mustinherit|mustoverride|mybase|myclass|namespace|new|next|not|notinheritable|of|on|option|optional|or|orelse|overloads|overridable|overrides|paramarray|preserve|private|property|protected|public|raiseevent|readonly|redim|removehandler|resume|return|select|set|shadows|shared|static|step|stop|structure|sub|synclock|then|throw|to|try|type|typeof|until|using|wend|when|while|with|withevents|writeonly|xor)\b'
+      scope: keyword.control.vb
+    - match: '(?i)\b(?:boolean|byte|char|currency|date|decimal|double|integer|long|longptr|object|short|single|string|variant)\b'
+      scope: support.type.vb
+    - match: '(?i)(?:&h[0-9a-f]+|\b\d+(?:\.\d+)?)\b'
+      scope: constant.numeric.vb

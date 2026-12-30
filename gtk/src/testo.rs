@@ -5,13 +5,15 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::glib;
 use riscontro_nucleo::lingua::{con, n_differenze};
+use riscontro_nucleo::sintassi::{Colori, Pittore, Tratti};
 use riscontro_nucleo::{
-    Cambio, Confronto, Documento, ErroreSalva, Esito, Fine, Lato, Opzioni, Testo, parole, t,
+    Cambio, Confronto, Documento, ErroreSalva, Esito, Fine, Lato, Opzioni, Testo, impostazioni, parole, t,
 };
 
 use crate::finestra::{chiedi, errore};
@@ -44,6 +46,18 @@ pub struct Pagina {
     scorro: Cell<bool>,
     /// C'è già un ridisegno in arrivo.
     ridisegno: Cell<bool>,
+    // I colori del codice.
+    colora: Cell<bool>,
+    pittore: Pittore,
+    colori: mpsc::Receiver<Colori>,
+    /// La versione chiesta di ogni lato, e i colori arrivati con la versione a cui si riferiscono.
+    chiesti: [Cell<u64>; 2],
+    tratti: [RefCell<(u64, Vec<Tratti>)>; 2],
+    /// Le righe già colorate.
+    colorate: [RefCell<Range<usize>>; 2],
+    finiti: [Cell<u64>; 2],
+    aspetto_colori: Cell<bool>,
+    coloro: Cell<bool>,
 }
 
 fn disegno(larga: i32) -> gtk::DrawingArea {
@@ -110,6 +124,7 @@ impl Pagina {
         radice.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         radice.append(&stato);
 
+        let (pittore, colori) = Pittore::nuovo();
         let p = Rc::new(Pagina {
             radice,
             finestra: finestra.clone(),
@@ -129,6 +144,15 @@ impl Pagina {
             in_attesa: Cell::new(false),
             scorro: Cell::new(false),
             ridisegno: Cell::new(false),
+            colora: Cell::new(impostazioni::colora_codice()),
+            pittore,
+            colori,
+            chiesti: Default::default(),
+            tratti: Default::default(),
+            colorate: [RefCell::new(0..0), RefCell::new(0..0)],
+            finiti: Default::default(),
+            aspetto_colori: Cell::new(false),
+            coloro: Cell::new(false),
         });
         p.collega();
         p.riempi();
@@ -263,7 +287,8 @@ impl Pagina {
         self.mappa.add_controller(trascina);
     }
 
-    fn ridisegna(&self) {
+    fn ridisegna(self: &Rc<Self>) {
+        self.colora_tra_poco();
         self.frecce.queue_draw();
         self.mappa.queue_draw();
         for n in &self.numeri {
@@ -283,8 +308,107 @@ impl Pagina {
         });
     }
 
+    /// Chiede i colori del testo di adesso; arrivano un po' alla volta da un altro thread.
+    fn chiedi_colori(self: &Rc<Self>) {
+        if !self.colora.get() {
+            return;
+        }
+        for lato in Lato::TUTTI {
+            let i = lato.i();
+            let versione = self.chiesti[i].get() + 1;
+            self.chiesti[i].set(versione);
+            let c = self.c.borrow();
+            let d = c.documento(lato);
+            let righe = d.righe.iter().map(|r| r.testo.clone()).collect();
+            self.pittore.colora(lato, versione, &d.percorso, righe);
+        }
+        if self.aspetto_colori.replace(true) {
+            return;
+        }
+        let debole = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(25), move || {
+            let Some(p) = debole.upgrade() else { return glib::ControlFlow::Break };
+            p.prendi_colori();
+            if p.aspetto_colori.get() { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+        });
+    }
+
+    fn prendi_colori(self: &Rc<Self>) {
+        for c in self.colori.try_iter() {
+            let i = c.lato.i();
+            if c.versione == self.chiesti[i].get() {
+                *self.tratti[i].borrow_mut() = (c.versione, c.righe);
+                *self.colorate[i].borrow_mut() = 0..0;
+                if c.finito {
+                    self.finiti[i].set(c.versione);
+                }
+            }
+        }
+        let finiti = (0..2).all(|i| self.finiti[i].get() == self.chiesti[i].get());
+        self.aspetto_colori.set(!finiti && self.colora.get());
+        self.colora_tra_poco();
+    }
+
+    /// Colora le righe che si vedono, appena GTK ha finito quello che sta facendo ma prima di disegnare.
+    fn colora_tra_poco(self: &Rc<Self>) {
+        if !self.colora.get() || self.coloro.replace(true) {
+            return;
+        }
+        let debole = Rc::downgrade(self);
+        glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+            if let Some(p) = debole.upgrade() {
+                p.coloro.set(false);
+                p.colora_vista();
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    fn colora_vista(&self) {
+        for i in 0..2 {
+            let tratti = self.tratti[i].borrow();
+            // Se il testo è cambiato, questi colori sono di quello vecchio: tra poco arrivano i nuovi.
+            if !self.colora.get() || self.da_leggere[i].get() || tratti.0 == 0 || tratti.0 != self.chiesti[i].get() {
+                continue;
+            }
+            let quali = self.viste[i].righe_in_vista();
+            let mut fatte = self.colorate[i].borrow_mut();
+            // Il margine serve a non rifarlo a ogni scatto.
+            let v = self.viste[i].righe_scoperte();
+            if fatte.start <= v.start && v.end <= fatte.end {
+                continue;
+            }
+            self.viste[i].colora(quali.clone(), &tratti.1);
+            *fatte = quali;
+        }
+    }
+
+    /// La scelta sta in Plancia: si rilegge quando la finestra torna davanti.
+    pub fn rileggi_scelte(self: &Rc<Self>) {
+        let si = impostazioni::colora_codice();
+        if self.colora.replace(si) == si {
+            return;
+        }
+        if si {
+            self.chiedi_colori();
+            return;
+        }
+        for (i, v) in self.viste.iter().enumerate() {
+            v.colora(0..v.buffer().line_count() as usize, &[]);
+            *self.colorate[i].borrow_mut() = 0..0;
+        }
+    }
+
+    /// Il tema è cambiato: i colori vanno rifatti.
+    pub fn ricolora(self: &Rc<Self>) {
+        for c in &self.colorate {
+            *c.borrow_mut() = 0..0;
+        }
+        self.colora_tra_poco();
+    }
+
     /// Mette nelle due viste il testo del nucleo, da capo.
-    fn riempi(&self) {
+    fn riempi(self: &Rc<Self>) {
         self.interno.set(true);
         for lato in Lato::TUTTI {
             let b = self.viste[lato.i()].buffer();
@@ -310,7 +434,7 @@ impl Pagina {
     }
 
     /// Porta nel nucleo quello che si è scritto nelle viste.
-    fn leggi(&self) {
+    fn leggi(self: &Rc<Self>) {
         let mut cambiato = false;
         for lato in Lato::TUTTI {
             if self.da_leggere[lato.i()].replace(false) {
@@ -345,7 +469,7 @@ impl Pagina {
     }
 
     /// Ridisegna le differenze, i nomi e lo stato.
-    fn aggiorna(&self) {
+    fn aggiorna(self: &Rc<Self>) {
         let c = self.c.borrow();
         let mut fasce: [Vec<Fascia>; 2] = Default::default();
         let mut diverse: [Vec<(usize, Vec<Range<usize>>)>; 2] = Default::default();
@@ -388,6 +512,7 @@ impl Pagina {
         crate::finestra::abilita(&self.finestra, "ripeti", ripeti);
         crate::finestra::abilita(&self.finestra, "salva", !punto.is_empty());
         self.scegli(self.corrente.get());
+        self.chiedi_colori();
         self.ridisegna();
         self.ridisegna_dopo();
     }
@@ -424,7 +549,7 @@ impl Pagina {
     }
 
     /// Va alla differenza seguente o a quella prima, e la mostra.
-    pub fn muovi(&self, avanti: bool) {
+    pub fn muovi(self: &Rc<Self>, avanti: bool) {
         self.leggi();
         let quale = {
             let c = self.c.borrow();
@@ -455,14 +580,14 @@ impl Pagina {
         v.scroll_to_mark(&v.buffer().get_insert(), 0.0, true, 0.0, 0.3);
     }
 
-    pub fn copia(&self, da: Lato) {
+    pub fn copia(self: &Rc<Self>, da: Lato) {
         self.leggi();
         if let Some(i) = self.corrente.get() {
             self.copia_questa(i, da);
         }
     }
 
-    fn copia_questa(&self, i: usize, da: Lato) {
+    fn copia_questa(self: &Rc<Self>, i: usize, da: Lato) {
         // Se c'era del testo appena scritto le differenze sono cambiate: meglio non copiare quella sbagliata.
         if self.da_leggere.iter().any(Cell::get) {
             self.leggi();
@@ -476,48 +601,59 @@ impl Pagina {
         }
     }
 
-    pub fn copia_tutto(&self, da: Lato) {
+    pub fn copia_tutto(self: &Rc<Self>, da: Lato) {
         self.leggi();
         let k = self.c.borrow_mut().copia_tutto(da);
         self.fatto(k);
     }
 
-    pub fn annulla(&self) {
+    pub fn annulla(self: &Rc<Self>) {
         self.leggi();
         let k = self.c.borrow_mut().annulla();
         self.fatto(k);
     }
 
-    pub fn ripeti(&self) {
+    pub fn ripeti(self: &Rc<Self>) {
         self.leggi();
         let k = self.c.borrow_mut().ripeti();
         self.fatto(k);
     }
 
-    fn fatto(&self, k: Option<Cambio>) {
+    fn fatto(self: &Rc<Self>, k: Option<Cambio>) {
         let Some(k) = k else { return };
         self.applica(&k);
         self.corrente.set(None);
         self.aggiorna();
         let v = &self.viste[k.lato.i()];
         v.scroll_to_mark(&v.buffer().get_insert(), 0.05, false, 0.0, 0.0);
+        // Se si stava ancora scorrendo verso una differenza i due movimenti si disturbano, e ci si
+        // ferma a metà: finiti tutti e due si controlla.
+        let (debole, riga) = (v.downgrade(), k.da);
+        glib::timeout_add_local_once(Duration::from_millis(300), move || {
+            if let Some(v) = debole.upgrade()
+                && v.buffer().iter_at_mark(&v.buffer().get_insert()).line() == riga as i32
+                && !v.righe_scoperte().contains(&riga)
+            {
+                v.scroll_to_mark(&v.buffer().get_insert(), 0.0, true, 0.0, 0.3);
+            }
+        });
     }
 
-    pub fn opzioni(&self, o: Opzioni) {
+    pub fn opzioni(self: &Rc<Self>, o: Opzioni) {
         self.leggi();
         self.c.borrow_mut().scegli_opzioni(o);
         self.corrente.set(None);
         self.aggiorna();
     }
 
-    pub fn modificata(&self) -> bool {
+    pub fn modificata(self: &Rc<Self>) -> bool {
         self.leggi();
         let c = self.c.borrow();
         Lato::TUTTI.iter().any(|l| c.modificato(*l))
     }
 
     /// Salva le parti modificate. `false` se qualcosa non è stato salvato.
-    pub async fn salva(&self) -> bool {
+    pub async fn salva(self: &Rc<Self>) -> bool {
         self.leggi();
         let mut tutto = true;
         for lato in Lato::TUTTI {

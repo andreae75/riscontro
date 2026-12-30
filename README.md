@@ -11,6 +11,10 @@ Fa parte di **Rustbox**, una raccolta di programmini in Rust: la lingua si scegl
 - **File**: due colonne che scorrono insieme, con le righe allineate e le parole diverse
   evidenziate. Si scrive da tutte e due le parti. A sinistra, una mappa di tutto il file.
   (Su Windows si scrive una riga alla volta.)
+- **Colori del codice** per i linguaggi più comuni (Rust, Python, JavaScript e TypeScript, C, C++, C#,
+  Java, Go, PHP, HTML, CSS, SQL, JSON, YAML, shell, PowerShell, Visual Basic e molti altri),
+  riconosciuti dal nome del file. Cambia solo il colore delle lettere: lo sfondo resta alle
+  differenze. Si spengono in Plancia, anche a Riscontro aperto.
 - **Cartelle**: l'elenco dei file diversi o presenti da una parte sola, sottocartelle comprese,
   confrontando il contenuto. Doppio clic apre i due file; se da una parte manca, si parte da un
   file vuoto, che nasce quando si salva.
@@ -64,6 +68,7 @@ qualunque cosa (`*.tmp`). Quanti ne ha saltati è scritto in fondo all'elenco.
 
 - Non confronta tre file, immagini, Word, Excel o PDF. Dei file che non sono testo, o più grandi di
   64 MB, dice solo se sono uguali.
+- Non colora il codice nei file con più di 50.000 righe, né le righe oltre 2.000 caratteri.
 - Non segue i collegamenti simbolici: confronta dove puntano.
 - Se due righe diverse hanno altezze diverse (per esempio per un'emoji da una parte sola),
   l'allineamento sotto può sballare di qualche pixel.
@@ -87,5 +92,10 @@ controllano codifiche e a capo, le copie, annulla e ripeti (anche con centinaia 
 caso), il salvataggio, i collegamenti, le cartelle e le esclusioni. Due file da 200.000 righe con
 2.000 differenze si aprono e si possono usare subito, ma GTK finisce di misurarli in una dozzina
 di secondi. Non sono stati provati: dischi di rete, testo ingrandito, lettore di schermo.
+
+Le definizioni dei linguaggi sono quelle raccolte da [bat](https://github.com/sharkdp/bat) e
+[two-face](https://codeberg.org/CosmicHarper/two-face), lette con
+[syntect](https://github.com/trishume/syntect); quelle di PowerShell e Visual Basic, più
+semplici, sono scritte per Riscontro.
 
 Il codice è scritto con l'aiuto dell'IA (Claude). Licenza MIT.

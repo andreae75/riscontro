@@ -7,6 +7,7 @@ use std::ops::Range;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
+use riscontro_nucleo::sintassi::{Genere, Tratti};
 
 /// Una differenza vista da una parte sola.
 #[derive(Clone, Debug)]
@@ -92,6 +93,10 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Scrollable;
 }
 
+fn nome_di(g: Genere) -> String {
+    format!("{g:?}")
+}
+
 impl Lavagna {
     pub fn nuova() -> Self {
         let v: Self = glib::Object::new();
@@ -102,6 +107,9 @@ impl Lavagna {
         v.set_vexpand(true);
         // Annulla e ripeti li tiene il nucleo, che conosce tutte e due le parti.
         v.buffer().set_enable_undo(false);
+        for g in Genere::TUTTI {
+            v.buffer().tag_table().add(&gtk::TextTag::new(Some(&nome_di(g))));
+        }
         let parola = gtk::TextTag::builder()
             .name("parola")
             .background_rgba(&gdk::RGBA::new(0.88, 0.36, 0.10, 0.50))
@@ -157,6 +165,50 @@ impl Lavagna {
     pub fn estremi(&self, i: usize) -> (i32, i32) {
         let (testo, vuoto) = self.posto(i);
         (testo.0.min(vuoto.0), testo.1.max(vuoto.1))
+    }
+
+    /// Le righe che si vedono, anche in parte.
+    pub fn righe_scoperte(&self) -> Range<usize> {
+        let v = self.visible_rect();
+        let prima = self.line_at_y(v.y()).0.line().max(0) as usize;
+        prima..self.line_at_y(v.y() + v.height()).0.line().max(0) as usize + 1
+    }
+
+    /// Le stesse, con un po' di margine per scorrere.
+    pub fn righe_in_vista(&self) -> Range<usize> {
+        const MARGINE: usize = 60;
+        let r = self.righe_scoperte();
+        r.start.saturating_sub(MARGINE)..(r.end + MARGINE).min(self.buffer().line_count() as usize)
+    }
+
+    /// I colori del codice nelle righe `quali`; quelle senza tratti tornano normali.
+    pub fn colora(&self, quali: Range<usize>, tratti: &[Tratti]) {
+        let b = self.buffer();
+        let (da, a) = (self.inizio_riga(quali.start), self.inizio_riga(quali.end));
+        // Lo sfondo è scuro se il testo è chiaro.
+        let c = self.color();
+        let scuro = c.red() + c.green() + c.blue() > 1.5;
+        for g in Genere::TUTTI {
+            let nome = nome_di(g);
+            b.remove_tag_by_name(&nome, &da, &a);
+            if let Some(tag) = b.tag_table().lookup(&nome) {
+                let [r, v, b] = g.colore(scuro).map(|x| x as f32 / 255.0);
+                let colore = gdk::RGBA::new(r, v, b, 1.0);
+                if tag.foreground_rgba() != Some(colore) {
+                    tag.set_foreground_rgba(Some(&colore));
+                }
+            }
+        }
+        for n in quali {
+            for (dove, g) in tratti.get(n).into_iter().flatten() {
+                if let (Some(da), Some(a)) = (
+                    b.iter_at_line_index(n as i32, dove.start as i32),
+                    b.iter_at_line_index(n as i32, dove.end as i32),
+                ) {
+                    b.apply_tag_by_name(&nome_di(*g), &da, &a);
+                }
+            }
+        }
     }
 
     pub fn scegli(&self, corrente: Option<usize>) {

@@ -8,6 +8,7 @@ mod documento;
 pub mod impostazioni;
 pub mod lingua;
 pub mod scrivi;
+pub mod sintassi;
 
 pub use confronto::{Affiancata, Blocco, Cambio, Confronto, Esito, Opzioni, parole};
 pub use documento::{Codifica, Documento, ErroreApri, ErroreSalva, Fine, Riga};

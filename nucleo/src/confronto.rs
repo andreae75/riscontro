@@ -608,7 +608,7 @@ mod prove {
         assert_eq!(parole("uno", "due", o), [vec![0..3], vec![0..3]]);
         assert_eq!(parole("a b", "a  b", o), [vec![1..2], vec![1..3]]);
         let s = Opzioni { ignora_spazi: true, ..o };
-        assert_eq!(parole("a b", "a  b", s), [vec![], vec![]]);
+        assert!(parole("a b", "a  b", s).iter().all(Vec::is_empty));
     }
 
     /// Tante modifiche a caso: annullandole tutte si torna al punto di partenza, e la

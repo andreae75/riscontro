@@ -4,22 +4,34 @@
 
 use std::ops::Range;
 
+use riscontro_nucleo::sintassi::{Genere, Tratti};
 use riscontro_nucleo::{Affiancata, Cambio, Confronto, Documento, Lato, Opzioni};
 
-/// Come si vede una riga: dal carattere `colonna` in poi, a pezzi, `true` quelli diversi.
+/// Un pezzo di riga tutto uguale.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pezzo {
+    pub testo: String,
+    pub diverso: bool,
+    pub genere: Option<Genere>,
+}
+
+/// Come si vede una riga: dal carattere `colonna` in poi, a pezzi.
 /// Gli spazi diventano spazi fissi, che WinUI non toglie in fondo ai pezzi.
-pub fn pezzi(testo: &str, diversi: &[Range<usize>], colonna: usize) -> Vec<(String, bool)> {
+pub fn pezzi(testo: &str, diversi: &[Range<usize>], tratti: &Tratti, colonna: usize) -> Vec<Pezzo> {
     // Quello che sta di più in una finestra; il resto si vede andando di lato.
     const MASSIMO: usize = 1000;
-    let mut v: Vec<(String, bool)> = Vec::new();
+    let mut v: Vec<Pezzo> = Vec::new();
+    let mut colori = tratti.iter().peekable();
     let mut resto = diversi.iter().peekable();
     for (i, c) in testo.char_indices().skip(colonna).take(MASSIMO) {
         while resto.next_if(|r| r.end <= i).is_some() {}
         let diverso = resto.peek().is_some_and(|r| r.contains(&i));
-        if v.last().is_none_or(|u| u.1 != diverso) {
-            v.push((String::new(), diverso));
+        while colori.next_if(|t| t.0.end <= i).is_some() {}
+        let genere = colori.peek().filter(|t| t.0.contains(&i)).map(|t| t.1);
+        if v.last().is_none_or(|u| (u.diverso, u.genere) != (diverso, genere)) {
+            v.push(Pezzo { testo: String::new(), diverso, genere });
         }
-        if let Some((s, _)) = v.last_mut() {
+        if let Some(Pezzo { testo: s, .. }) = v.last_mut() {
             match c {
                 '\t' => s.push_str(&"\u{a0}".repeat(8)),
                 ' ' => s.push('\u{a0}'),
@@ -50,6 +62,10 @@ pub struct Foglio {
     pub corrente: Option<usize>,
     pub cursore: (Lato, usize),
     pub scrivo: Option<Scrivo>,
+    /// I colori del codice, riga per riga; una riga appena cambiata resta senza finché non arrivano.
+    tratti: [Vec<Tratti>; 2],
+    /// Cambia con il testo: allora i colori vanno chiesti di nuovo.
+    pub testo_nuovo: bool,
 }
 
 impl Foglio {
@@ -63,6 +79,8 @@ impl Foglio {
             corrente: None,
             cursore: (Lato::Dx, 0),
             scrivo: None,
+            tratti: Default::default(),
+            testo_nuovo: true,
         };
         f.righe = f.c.affiancate();
         f.muovi(true);
@@ -158,7 +176,28 @@ impl Foglio {
         self.aggiorna();
     }
 
+    pub fn colori(&mut self, lato: Lato, righe: Vec<Tratti>) {
+        self.tratti[lato.i()] = righe;
+    }
+
+    pub fn tratti(&self, lato: Lato, n: usize) -> &Tratti {
+        const NIENTE: &Tratti = &Tratti::new();
+        self.tratti[lato.i()].get(n).unwrap_or(NIENTE)
+    }
+
+    /// Tiene i colori accanto alle loro righe.
+    fn cambiato(&mut self, k: &Cambio) {
+        let v = &mut self.tratti[k.lato.i()];
+        if v.len() >= k.da + k.tolte {
+            v.splice(k.da..k.da + k.tolte, std::iter::repeat_n(Tratti::new(), k.messe));
+        } else {
+            v.truncate(k.da);
+        }
+        self.testo_nuovo = true;
+    }
+
     fn fatto(&mut self, k: Cambio) {
+        self.cambiato(&k);
         self.aggiorna();
         if let Some(r) = self.affiancata(k.lato, k.da) {
             self.cursore.1 = r;
@@ -221,8 +260,9 @@ impl Foglio {
     pub fn togli(&mut self) {
         let (lato, riga) = self.cursore;
         if let Some(n) = self.righe.get(riga).and_then(|r| r.righe[lato.i()])
-            && self.c.riscrivi(lato, n..n + 1, None).is_some()
+            && let Some(k) = self.c.riscrivi(lato, n..n + 1, None)
         {
+            self.cambiato(&k);
             self.aggiorna();
         }
     }
@@ -232,7 +272,8 @@ impl Foglio {
         self.finisci();
         let (lato, riga) = self.cursore;
         let p = self.posto(lato, riga + 1);
-        if self.c.riscrivi(lato, p..p, Some("")).is_some() {
+        if let Some(k) = self.c.riscrivi(lato, p..p, Some("")) {
+            self.cambiato(&k);
             self.aggiorna();
             if let Some(r) = self.affiancata(lato, p) {
                 self.cursore.1 = r;
@@ -308,13 +349,32 @@ mod prove {
     #[test]
     fn i_pezzi_e_la_mappa() {
         let p = |s: &str| s.replace('\u{a0}', "_");
-        let v = pezzi("è una prova", &[3..6, 7..12], 0);
-        let v: Vec<_> = v.iter().map(|(s, d)| (p(s), *d)).collect();
+        let niente = Tratti::new();
+        let v = pezzi("è una prova", &[3..6, 7..12], &niente, 0);
+        let v: Vec<_> = v.iter().map(|x| (p(&x.testo), x.diverso)).collect();
         assert_eq!(v, [("è_".into(), false), ("una".into(), true), ("_".into(), false), ("prova".into(), true)]);
-        assert_eq!(p(&pezzi("a\tb", &[], 1)[0].0), "________b");
-        assert!(pezzi("abc", &[0..3], 9).is_empty());
+        assert_eq!(p(&pezzi("a\tb", &[], &niente, 1)[0].testo), "________b");
+        assert!(pezzi("abc", &[0..3], &niente, 9).is_empty());
+        let parola = Some(Genere::Parola);
+        let v = pezzi("let a", &[2..5], &vec![(0..3, Genere::Parola)], 0);
+        let v: Vec<_> = v.iter().map(|x| (p(&x.testo), x.diverso, x.genere)).collect();
+        assert_eq!(v, [("le".into(), false, parola), ("t".into(), true, parola), ("_a".into(), true, None)]);
         assert_eq!(foglio("a\nb\nc\nd\n", "a\nX\nc\nY\n").mappa(8), [2..4, 6..8]);
         assert!(foglio("", "").mappa(8).is_empty());
+    }
+
+    #[test]
+    fn i_colori_seguono_le_righe() {
+        let mut f = foglio("a\nb\nc\n", "a\nc\n");
+        let di = |g| vec![(0..1, g)];
+        f.testo_nuovo = false;
+        f.colori(Lato::Dx, vec![di(Genere::Parola), di(Genere::Tipo)]);
+        f.copia(None, Lato::Sx);
+        assert!(f.testo_nuovo && f.tratti(Lato::Dx, 1).is_empty());
+        assert_eq!(f.tratti(Lato::Dx, 2), &di(Genere::Tipo));
+        f.annulla();
+        assert_eq!(f.tratti(Lato::Dx, 1), &di(Genere::Tipo));
+        assert!(f.tratti(Lato::Sx, 99).is_empty());
     }
 
     #[test]

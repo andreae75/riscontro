@@ -38,6 +38,11 @@ pub fn ricorda_mostra_uguali(si: bool) {
     let _ = i.salva();
 }
 
+/// Si sceglie in Plancia; le finestre la rileggono quando tornano davanti.
+pub fn colora_codice() -> bool {
+    ini().sì_o_no("colora_codice", true)
+}
+
 pub fn esclusioni() -> Esclusioni {
     Esclusioni::leggi(ini().leggi("escludi").unwrap_or(ESCLUDI))
 }

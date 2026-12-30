@@ -81,6 +81,7 @@ testi! {
     NelCestino: "La versione di adesso va nel Cestino.", "The current version goes to the Trash.", "Die jetzige Version kommt in den Papierkorb.", "La versión actual va a la Papelera.", "La version actuelle va à la corbeille.", "A versão atual vai para o Lixo.";
     SenzaCestino: "Qui il Cestino non si può usare: la versione di adesso andrà persa.", "The Trash cannot be used here: the current version will be lost.", "Der Papierkorb ist hier nicht verfügbar: Die jetzige Version geht verloren.", "Aquí no se puede usar la Papelera: la versión actual se perderá.", "La corbeille n’est pas utilisable ici : la version actuelle sera perdue.", "Aqui não se pode usar o Lixo: a versão atual perde-se.";
     NonCopiato: "Non copiato", "Not copied", "Nicht kopiert", "No copiado", "Non copié", "Não copiado";
+    Impostazioni: "Impostazioni (Plancia)", "Settings (Plancia)", "Einstellungen (Plancia)", "Ajustes (Plancia)", "Réglages (Plancia)", "Definições (Plancia)";
     Chiudi: "Chiudi", "Close", "Schließen", "Cerrar", "Fermer", "Fechar";
 }
 

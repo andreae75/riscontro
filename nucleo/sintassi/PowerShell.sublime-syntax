@@ -1,0 +1,76 @@
+%YAML 1.2
+---
+# Scritta per Riscontro: solo quello che serve ai colori.
+name: PowerShell
+file_extensions: [ps1, psm1, psd1]
+scope: source.powershell
+contexts:
+  main:
+    - include: codice
+  codice:
+    - match: '<#'
+      push: commento
+    - match: '#.*$'
+      scope: comment.line.powershell
+    - match: '@"\s*$'
+      push: testo_lungo
+    - match: "@'\\s*$"
+      push: testo_lungo_semplice
+    - match: '"'
+      push: stringa
+    - match: "'"
+      push: stringa_semplice
+    - match: '(?i)\$(?:true|false|null)\b'
+      scope: constant.language.powershell
+    - match: '\$(?:\{[^}]*\}|[\w:?]+)'
+      scope: variable.other.powershell
+    - match: '(?i)(?:^|(?<=[\s({;|&=]))(?:begin|break|catch|class|continue|data|do|dynamicparam|else|elseif|end|enum|exit|filter|finally|for|foreach|from|function|hidden|if|in|param|process|return|static|switch|throw|trap|try|until|using|while)(?![\w-])'
+      scope: keyword.control.powershell
+    - match: '(?i)-(?:[ci]?(?:eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|contains|notcontains|in|notin|replace|split)|and|or|not|xor|is|isnot|as|join|f|band|bor|bnot|bxor|shl|shr)\b'
+      scope: keyword.operator.word.powershell
+    - match: '\b[A-Za-z]+-[A-Za-z]\w*\b'
+      scope: support.function.powershell
+    - match: '\[[A-Za-z][\w.]*(?:\[\])?\]'
+      scope: support.type.powershell
+    - match: '\b(?:0x[0-9A-Fa-f]+|\d+(?:\.\d+)?)(?:[KMGTPkmgtp][Bb])?\b'
+      scope: constant.numeric.powershell
+  commento:
+    - meta_scope: comment.block.powershell
+    - match: '#>'
+      pop: true
+  stringa:
+    - meta_scope: string.quoted.double.powershell
+    - match: '`.|""'
+    - include: dentro
+    - match: '"'
+      pop: true
+  stringa_semplice:
+    - meta_scope: string.quoted.single.powershell
+    - match: "''"
+    - match: "'"
+      pop: true
+  testo_lungo:
+    - meta_scope: string.quoted.double.heredoc.powershell
+    - match: '^"@'
+      pop: true
+    - include: dentro
+  testo_lungo_semplice:
+    - meta_scope: string.quoted.single.heredoc.powershell
+    - match: "^'@"
+      pop: true
+  dentro:
+    - match: '\$\('
+      push: calcolo
+  calcolo:
+    - meta_scope: meta.interpolation.powershell
+    - match: '\)'
+      pop: true
+    - match: '\('
+      push: parentesi
+    - include: codice
+  parentesi:
+    - match: '\)'
+      pop: true
+    - match: '\('
+      push: parentesi
+    - include: codice
