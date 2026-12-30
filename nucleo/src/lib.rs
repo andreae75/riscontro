@@ -9,11 +9,13 @@ pub mod impostazioni;
 pub mod lingua;
 pub mod riga;
 pub mod scrivi;
+mod serie;
 pub mod sintassi;
 
 pub use confronto::{Affiancata, Blocco, Cambio, Confronto, Esito, Opzioni, parole};
 pub use documento::{Codifica, Documento, ErroreApri, ErroreSalva, Fine, Riga};
 pub use lingua::{Testo, t};
+pub use serie::Serie;
 
 /// Le due parti del confronto.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]

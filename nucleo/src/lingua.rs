@@ -3,6 +3,7 @@
 
 pub use rustbox::{Lingua, lingua};
 
+use crate::Serie;
 use crate::cartelle::Stato;
 
 macro_rules! testi {
@@ -41,6 +42,7 @@ testi! {
     Salva: "Salva (Ctrl+S)", "Save (Ctrl+S)", "Speichern (Strg+S)", "Guardar (Ctrl+S)", "Enregistrer (Ctrl+S)", "Guardar (Ctrl+S)";
     Ricarica: "Ricarica (F5)", "Reload (F5)", "Neu laden (F5)", "Recargar (F5)", "Recharger (F5)", "Recarregar (F5)";
     Opzioni: "Opzioni", "Options", "Optionen", "Opciones", "Options", "Opções";
+    FileDiN: "file {} di {}", "file {} of {}", "Datei {} von {}", "archivo {} de {}", "fichier {} sur {}", "ficheiro {} de {}";
     IgnoraACapo: "Ignora gli a capo (LF/CRLF)", "Ignore line endings (LF/CRLF)", "Zeilenenden ignorieren (LF/CRLF)", "Ignorar los fines de línea (LF/CRLF)", "Ignorer les fins de ligne (LF/CRLF)", "Ignorar os fins de linha (LF/CRLF)";
     IgnoraSpazi: "Ignora gli spazi", "Ignore whitespace", "Leerraum ignorieren", "Ignorar los espacios", "Ignorer les espaces", "Ignorar os espaços";
     IgnoraMaiuscole: "Ignora maiuscole e minuscole", "Ignore case", "Groß-/Kleinschreibung ignorieren", "Ignorar mayúsculas y minúsculas", "Ignorer la casse", "Ignorar maiúsculas e minúsculas";
@@ -117,6 +119,16 @@ pub fn n_differenze(n: usize) -> String {
 /// I tasti per passare da una differenza all'altra, da tenere in vista accanto al loro numero.
 pub const TASTI: &str = "Alt+↓  Alt+↑";
 
+/// Quale file si guarda tra quelli diversi delle due cartelle, da mettere in fondo alla riga.
+pub fn posizione(serie: Option<&Serie>) -> String {
+    match serie.map(Serie::posizione) {
+        Some((i, n)) if n > 1 => {
+            format!(" · {}", con(Testo::FileDiN, &[&i.to_string(), &n.to_string()]))
+        }
+        _ => String::new(),
+    }
+}
+
 /// Quanti file per ogni stato, per la riga in fondo al confronto delle cartelle.
 pub fn riassunto<'a>(stati: impl Iterator<Item = &'a Stato>, esclusi: usize) -> String {
     let (mut n, mut errori, mut ignorando) = ([0usize; 4], 0, 0);
@@ -164,6 +176,7 @@ mod prove {
             (Testo::RiassuntoCartelle, 4),
             (Testo::NErrori, 1),
             (Testo::OpzioneIgnota, 1),
+            (Testo::FileDiN, 2),
             (Testo::NIgnorando, 1),
             (Testo::NEsclusi, 1),
             (Testo::SovrascrivereTitolo, 1),

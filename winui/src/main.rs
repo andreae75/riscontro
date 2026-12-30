@@ -18,7 +18,9 @@ mod sistema;
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
     let argomenti: Vec<_> = std::env::args_os().skip(1).collect();
-    if let Some(r) = riscontro_nucleo::riga::risposta(&argomenti) {
+    // Un file aperto dall'elenco delle cartelle: non è un'opzione per le persone.
+    let da_noi = argomenti.first().is_some_and(|a| a == finestra::SERIE);
+    if !da_noi && let Some(r) = riscontro_nucleo::riga::risposta(&argomenti) {
         sistema::scrivi_nel_terminale(&r.testo, r.errore());
         return r.codice.into();
     }

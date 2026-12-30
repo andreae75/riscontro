@@ -9,8 +9,8 @@ use std::sync::atomic::AtomicBool;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use riscontro_nucleo::cartelle::{Ignora, stesso_contenuto};
-use riscontro_nucleo::lingua::con;
-use riscontro_nucleo::{Codifica, Documento, ErroreApri, Lato, Opzioni, Testo, impostazioni, t};
+use riscontro_nucleo::lingua::{con, posizione};
+use riscontro_nucleo::{Codifica, Documento, ErroreApri, Lato, Opzioni, Serie, Testo, impostazioni, t};
 
 use crate::{cartelle, testo};
 
@@ -39,6 +39,11 @@ pub struct Finestra {
     del_testo: Vec<gtk::Widget>,
     delle_copie: Vec<gtk::Widget>,
     menu: gtk::MenuButton,
+    muovi: gtk::Widget,
+    /// Se i file vengono da due cartelle: gli altri da guardare, e dove segnare quelli visti.
+    serie: RefCell<Option<(Serie, cartelle::Aperti)>>,
+    /// Si sta passando a un altro file, magari con una domanda aperta.
+    passo: Cell<bool>,
     /// Quale campo riempie il prossimo file trascinato.
     prossimo: Cell<usize>,
 }
@@ -209,7 +214,10 @@ pub fn nuova(app: &gtk::Application) -> Rc<Finestra> {
         avviso,
         contenuto: RefCell::new(Contenuto::Inizio),
         del_testo: vec![indietro.upcast(), salva.upcast()],
-        delle_copie: vec![muovi.upcast(), copie.upcast(), ricarica.upcast()],
+        muovi: muovi.upcast(),
+        serie: RefCell::default(),
+        passo: Cell::new(false),
+        delle_copie: vec![copie.upcast(), ricarica.upcast()],
         menu,
         prossimo: Cell::new(0),
     });
@@ -413,13 +421,36 @@ impl Finestra {
         fai(&p);
     }
 
-    fn muovi(&self, avanti: bool) {
-        self.sul_testo(|p| p.muovi(avanti));
+    fn muovi(self: &Rc<Self>, avanti: bool) {
         let p = match &*self.contenuto.borrow() {
-            Contenuto::Cartelle(p) => p.clone(),
-            _ => return,
+            Contenuto::Inizio => return,
+            Contenuto::Testo(p) => Some(p.clone()),
+            Contenuto::Altro(..) => None,
+            Contenuto::Cartelle(p) => return p.clone().muovi(avanti),
         };
-        p.muovi(avanti);
+        if !p.is_some_and(|p| p.muovi(avanti)) {
+            glib::spawn_future_local(self.clone().passa(avanti));
+        }
+    }
+
+    /// Finite le differenze di questo file, il prossimo tra quelli diversi delle due cartelle.
+    async fn passa(self: Rc<Self>, avanti: bool) {
+        let ce_n_e = self.serie.borrow().as_ref().is_some_and(|s| s.0.ce_n_e(avanti));
+        if !ce_n_e || self.passo.replace(true) {
+            return;
+        }
+        if self.lascia().await {
+            let file = self.serie.borrow_mut().as_mut().and_then(|(s, visti)| {
+                let si = s.passa(avanti);
+                visti.borrow_mut().insert(s.voce().into());
+                si.then(|| s.file())
+            });
+            if let Some([a, b]) = file {
+                self.apri_questi(a, b);
+                self.sul_testo(|p| p.arriva(avanti));
+            }
+        }
+        self.passo.set(false);
     }
 
     fn copia(&self, da: Lato) {
@@ -442,6 +473,7 @@ impl Finestra {
         for w in &self.delle_copie {
             w.set_visible(testo || cartelle);
         }
+        self.muovi.set_visible(testo || cartelle || self.serie.borrow().is_some());
         self.menu.set_visible(testo || cartelle);
         let m = gio::Menu::new();
         if testo {
@@ -505,7 +537,19 @@ impl Finestra {
     }
 
     /// Confronta due file o due cartelle.
-    pub fn apri(self: &Rc<Self>, mut a: PathBuf, mut b: PathBuf) {
+    pub fn apri(self: &Rc<Self>, a: PathBuf, b: PathBuf) {
+        *self.serie.borrow_mut() = None;
+        self.apri_questi(a, b);
+    }
+
+    /// Uno dei file diversi di due cartelle: da qui si passa agli altri.
+    pub fn apri_serie(self: &Rc<Self>, serie: Serie, visti: cartelle::Aperti) {
+        let [a, b] = serie.file();
+        *self.serie.borrow_mut() = Some((serie, visti));
+        self.apri_questi(a, b);
+    }
+
+    fn apri_questi(self: &Rc<Self>, mut a: PathBuf, mut b: PathBuf) {
         self.avvisa("");
         for (c, p) in self.campi.iter().zip([&a, &b]) {
             c.set_text(&p.to_string_lossy());
@@ -543,6 +587,9 @@ impl Finestra {
                     db.codifica = da.codifica;
                 }
                 let p = testo::Pagina::nuova(&self.finestra, da, db, self.opzioni());
+                if let Some((s, _)) = &*self.serie.borrow() {
+                    p.in_serie(posizione(Some(s)));
+                }
                 self.mostra(&p.radice.clone(), Contenuto::Testo(p));
             }
             (Err(ErroreApri::Io(e)), _) => {
@@ -573,7 +620,12 @@ impl Finestra {
             l.set_ellipsize(gtk::pango::EllipsizeMode::Start);
             s.append(&l);
         }
+        // Resterebbe il titolo del file di prima.
+        self.finestra.set_title(a.file_name().and_then(|n| n.to_str()).or(Some("Riscontro")));
         self.mostra(&s, Contenuto::Altro(a.clone(), b.clone()));
+        for quale in ["precedente", "successiva"] {
+            abilita(&self.finestra, quale, self.serie.borrow().is_some());
+        }
         glib::spawn_future_local(async move {
             let uguali =
                 gio::spawn_blocking(move || stesso_contenuto(&a, &b, &AtomicBool::new(false))).await;
@@ -620,6 +672,6 @@ impl Finestra {
             Contenuto::Altro(a, b) => (a.clone(), b.clone()),
             Contenuto::Cartelle(p) => return p.ricarica(),
         };
-        self.apri(percorsi.0, percorsi.1);
+        self.apri_questi(percorsi.0, percorsi.1);
     }
 }

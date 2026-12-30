@@ -1527,7 +1527,7 @@ dependencies = [
 
 [[package]]
 name = "riscontro-gtk"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "gtk4",
  "pangocairo",
@@ -1537,7 +1537,7 @@ dependencies = [
 
 [[package]]
 name = "riscontro-nucleo"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "encoding_rs",
  "imara-diff",
@@ -1549,7 +1549,7 @@ dependencies = [
 
 [[package]]
 name = "riscontro-winui"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "rfd",
  "riscontro-nucleo",

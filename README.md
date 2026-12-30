@@ -17,7 +17,8 @@ Fa parte di **Rustbox**, una raccolta di programmini in Rust: la lingua si scegl
   differenze. Si spengono in Plancia, anche a Riscontro aperto.
 - **Cartelle**: l'elenco dei file diversi o presenti da una parte sola, sottocartelle comprese,
   confrontando il contenuto. Doppio clic apre i due file; se da una parte manca, si parte da un
-  file vuoto, che nasce quando si salva.
+  file vuoto, che nasce quando si salva. Dopo l'ultima differenza di un file, Alt+↓ passa al
+  prossimo file diverso (e Alt+↑, dalla prima, a quello prima); se c'è da salvare lo chiede.
 - **Codifica e a capo restano quelli di ogni file** (UTF-8 con o senza BOM, UTF-16 con BOM,
   Windows-1252; LF, CRLF, CR, anche mescolati): le righe non toccate tornano identiche, byte per
   byte. Le righe copiate prendono gli a capo del file di arrivo.

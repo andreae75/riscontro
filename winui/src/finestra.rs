@@ -3,17 +3,19 @@
 //! WinUI non fa scorrere un elenco da programma: si disegnano solo le righe che si vedono, e
 //! rotella, tasti e mappa a sinistra cambiano la prima. Si scrive una riga alla volta.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Command, Stdio};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use riscontro_nucleo::cartelle::{Avanzamento, Elenco, Stato, Voce, confronta, stesso_contenuto};
-use riscontro_nucleo::lingua::{TASTI, con, n_differenze, riassunto};
+use riscontro_nucleo::lingua::{TASTI, con, n_differenze, posizione, riassunto};
 use riscontro_nucleo::sintassi::{Colori, Pittore, Tratti};
 use riscontro_nucleo::{
-    Codifica, Documento, ErroreApri, ErroreSalva, Esito, Lato, Opzioni, Testo, impostazioni, parole, t,
+    Codifica, Documento, ErroreApri, ErroreSalva, Esito, Lato, Opzioni, Serie, Testo, impostazioni, parole, t,
 };
 use windows_reactor::*;
 
@@ -25,6 +27,9 @@ use crate::sistema::{self, Comando, Modo};
 const RIGA: f64 = 22.0;
 /// La riga dove si scrive: il campo di WinUI non sta in una riga normale.
 const RIGA_SCRITTA: f64 = 32.0;
+/// Il primo argomento quando a lanciarci è l'elenco delle cartelle (vedi `apri_serie`).
+pub const SERIE: &str = "--serie";
+
 const BARRA: f64 = 48.0;
 const TESTA: f64 = 34.0;
 const STATO: f64 = 40.0;
@@ -76,6 +81,8 @@ enum Dopo {
     Chiudi,
     Ricarica,
     Apri(PathBuf, PathBuf),
+    /// Al prossimo file diverso delle due cartelle, o a quello prima.
+    Passa(bool),
 }
 
 type Lavori = Vec<(PathBuf, bool)>;
@@ -136,6 +143,10 @@ struct Riscontro {
     prossimo: usize,
     avviso: String,
     opzioni: Opzioni,
+    /// Se i file vengono da due cartelle: gli altri da guardare.
+    serie: Option<Serie>,
+    /// Si sta passando a un altro file, in avanti o indietro.
+    arrivo: Option<bool>,
     /// Cambia a ogni confronto: quello che arriva da uno vecchio si butta.
     numero: u64,
     domande: VecDeque<(u64, Domanda)>,
@@ -286,6 +297,7 @@ impl Riscontro {
             _ if !self.domande.is_empty() => Modo::Domanda,
             Contenuto::Testo(f) if f.scrivo.is_some() => Modo::Scrivo,
             Contenuto::Testo(_) | Contenuto::Cartelle(_) => Modo::Righe,
+            Contenuto::Altro(..) if self.serie.is_some() => Modo::Righe,
             _ => Modo::Campi,
         };
         sistema::stato(modo, !self.esco && (self.da_salvare() || self.copio()));
@@ -343,6 +355,12 @@ impl Riscontro {
     // Aprire, ricaricare, chiudere.
 
     fn apri(&mut self, a: PathBuf, b: PathBuf, contesto: &ComponentContext<Self>) {
+        self.serie = None;
+        self.arrivo = None;
+        self.apri_questi(a, b, contesto);
+    }
+
+    fn apri_questi(&mut self, a: PathBuf, b: PathBuf, contesto: &ComponentContext<Self>) {
         self.ferma();
         self.avviso.clear();
         self.campi = [&a, &b].map(|p| p.to_string_lossy().into_owned());
@@ -403,6 +421,15 @@ impl Riscontro {
             }
             _ if self.copio() => {}
             Dopo::Apri(a, b) => self.apri(a, b, contesto),
+            Dopo::Passa(avanti) => {
+                let Some(s) = self.serie.as_mut().filter(|s| s.ce_n_e(avanti)) else { return };
+                s.passa(avanti);
+                // Chi ha aperto questa finestra (vedi `apri_voce`) lo riguarderà.
+                let _ = writeln!(std::io::stdout(), "{}", s.voce().display());
+                let [a, b] = s.file();
+                self.arrivo = Some(avanti);
+                self.apri_questi(a, b, contesto);
+            }
             Dopo::Ricarica => {
                 let [a, b] = match &self.contenuto {
                     Contenuto::Inizio | Contenuto::Apro => return,
@@ -410,7 +437,7 @@ impl Riscontro {
                     Contenuto::Altro(p, _) => p.clone(),
                     Contenuto::Cartelle(_) => return self.confronta_cartelle(contesto),
                 };
-                self.apri(a, b, contesto);
+                self.apri_questi(a, b, contesto);
             }
         }
     }
@@ -536,17 +563,46 @@ impl Riscontro {
     /// Un altro Riscontro, vuoto o su due file.
     fn altra_finestra(&mut self, file: &[PathBuf]) {
         let esito = std::env::current_exe()
-            .and_then(|p| std::process::Command::new(p).args(file).spawn());
+            .and_then(|p| Command::new(p).args(file).spawn());
         if let Err(e) = esito {
             self.chiedi(Domanda::Errore(t(Testo::NonSiApre), e.to_string()));
         }
     }
 
+    /// Un altro Riscontro su un file dell'elenco. Gli altri file li riceve dall'ingresso, e
+    /// sull'uscita scrive a quali passa.
+    fn apri_serie(serie: &Serie, visti: Arc<Mutex<BTreeSet<PathBuf>>>) -> std::io::Result<()> {
+        let Some(testo) = serie.scrivi() else {
+            // Un nome che non è Unicode: si apre da solo.
+            return Command::new(std::env::current_exe()?).args(serie.file()).spawn().map(|_| ());
+        };
+        let mut altro = Command::new(std::env::current_exe()?)
+            .arg(SERIE)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let (ingresso, uscita) = (altro.stdin.take(), altro.stdout.take());
+        // Su un thread: l'elenco può essere lungo, e l'altro lo legge quando è pronto.
+        std::thread::spawn(move || {
+            if let Some(mut i) = ingresso {
+                let _ = i.write_all(testo.as_bytes());
+            }
+            let Some(uscita) = uscita else { return };
+            for riga in BufReader::new(uscita).lines().map_while(Result::ok) {
+                visti.lock().unwrap_or_else(|e| e.into_inner()).insert(riga.into());
+            }
+        });
+        Ok(())
+    }
+
     fn apri_voce(&mut self) {
         if let Contenuto::Cartelle(c) = &mut self.contenuto
-            && let Some(file) = c.apri()
+            && let Some(serie) = c.apri()
         {
-            self.altra_finestra(&file);
+            let visti = c.aperti.clone();
+            if let Err(e) = Self::apri_serie(&serie, visti) {
+                self.chiedi(Domanda::Errore(t(Testo::NonSiApre), e.to_string()));
+            }
         }
     }
 
@@ -601,6 +657,20 @@ impl Riscontro {
             Comando::Nuovo => return self.altra_finestra(&[]),
             Comando::Salva => return self.salva(Dopo::Niente, contesto),
             Comando::Ricarica => return self.lascia(Dopo::Ricarica, contesto),
+            Comando::Successiva | Comando::Precedente
+                if matches!(self.contenuto, Contenuto::Testo(_) | Contenuto::Altro(..)) =>
+            {
+                let avanti = c == Comando::Successiva;
+                let mossa = match &mut self.contenuto {
+                    Contenuto::Testo(f) => f.muovi(avanti),
+                    _ => false,
+                };
+                // Finite le differenze di questo file si passa al prossimo.
+                if !mossa && self.serie.as_ref().is_some_and(|s| s.ce_n_e(avanti)) {
+                    self.lascia(Dopo::Passa(avanti), contesto);
+                }
+                return;
+            }
             _ => {}
         }
         match &mut self.contenuto {
@@ -627,8 +697,6 @@ impl Riscontro {
                     }
                     Comando::Esci => f.rinuncia(),
                     Comando::Togli => f.togli(),
-                    Comando::Successiva => f.muovi(true),
-                    Comando::Precedente => f.muovi(false),
                     Comando::CopiaDx => f.copia(None, Lato::Sx),
                     Comando::CopiaSx => f.copia(None, Lato::Dx),
                     Comando::Annulla => {
@@ -753,9 +821,10 @@ impl Riscontro {
         match &self.contenuto {
             Contenuto::Testo(f) => {
                 let ce_ne = !f.c.blocchi().is_empty();
+                let altre = ce_ne || self.serie.is_some();
                 let scelta = f.corrente.is_some();
-                metti(segno("↑"), Testo::Precedente, ce_ne, clic(Comando::Precedente));
-                metti(segno("↓"), Testo::Successiva, ce_ne, clic(Comando::Successiva));
+                metti(segno("↑"), Testo::Precedente, altre, clic(Comando::Precedente));
+                metti(segno("↓"), Testo::Successiva, altre, clic(Comando::Successiva));
                 metti(segno("←"), Testo::CopiaSx, scelta, clic(Comando::CopiaSx));
                 metti(segno("→"), Testo::CopiaDx, scelta, clic(Comando::CopiaDx));
                 metti(segno("⇤"), Testo::TuttoSx, ce_ne, Messaggio::TuttoDa(Lato::Dx));
@@ -774,6 +843,10 @@ impl Riscontro {
                 metti(segno("←"), Testo::CopiaSx, si(Lato::Dx), clic(Comando::CopiaSx));
                 metti(segno("→"), Testo::CopiaDx, si(Lato::Sx), clic(Comando::CopiaDx));
                 metti(icona(Symbol::Refresh), Testo::Ricarica, !c.copio, clic(Comando::Ricarica));
+            }
+            Contenuto::Altro(..) if self.serie.is_some() => {
+                metti(segno("↑"), Testo::Precedente, true, clic(Comando::Precedente));
+                metti(segno("↓"), Testo::Successiva, true, clic(Comando::Successiva));
             }
             _ => {}
         }
@@ -1115,7 +1188,7 @@ impl Riscontro {
     fn stato(&self, vista: &mut ViewContext<Self>) -> View {
         let (testo, scelte): (String, View) = match &self.contenuto {
             Contenuto::Testo(f) => {
-                let testo = match (f.c.esito(), f.corrente) {
+                let testo: String = match (f.c.esito(), f.corrente) {
                     (Esito::Differenze(n), Some(i)) => {
                         let quale = con(Testo::DiN, &[&(i + 1).to_string(), &n.to_string()]);
                         format!("{quale} · {TASTI}")
@@ -1125,6 +1198,7 @@ impl Riscontro {
                     (Esito::CambiaFormato, _) => t(Testo::CambiaFormato).into(),
                     (Esito::UgualiIgnorando, _) => t(Testo::UgualiIgnorando).into(),
                 };
+                let testo = testo + &posizione(self.serie.as_ref());
                 let o = self.opzioni;
                 let scelte = StackPanel::new()
                     .orientation(Orientation::Horizontal)
@@ -1246,6 +1320,8 @@ impl Component for Riscontro {
             prossimo: 0,
             avviso: String::new(),
             opzioni: impostazioni::opzioni(),
+            serie: None,
+            arrivo: None,
             numero: 0,
             domande: VecDeque::new(),
             contate: 0,
@@ -1263,7 +1339,16 @@ impl Component for Riscontro {
             esco_dopo: false,
         };
         let file: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-        r.rilasciati(file, contesto);
+        if file.first().is_some_and(|a| a.as_os_str() == SERIE) {
+            let mut testo = String::new();
+            let _ = std::io::stdin().read_to_string(&mut testo);
+            r.serie = Serie::leggi(&testo);
+            if let Some([a, b]) = r.serie.as_ref().map(Serie::file) {
+                r.apri_questi(a, b, contesto);
+            }
+        } else {
+            r.rilasciati(file, contesto);
+        }
         r.segnala();
         r
     }
@@ -1348,6 +1433,9 @@ impl Component for Riscontro {
                             if let Contenuto::Testo(f) = &mut self.contenuto {
                                 f.quante = quante;
                                 f.scorri(0);
+                                if let Some(avanti) = self.arrivo.take() {
+                                    f.arriva(avanti);
+                                }
                             }
                             if let Contenuto::Cartelle(c) = &mut self.contenuto {
                                 c.quante = quante;

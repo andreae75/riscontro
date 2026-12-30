@@ -124,10 +124,10 @@ impl Foglio {
     }
 
     /// La differenza dopo quella scelta, o dopo il cursore; o quella prima.
-    pub fn muovi(&mut self, avanti: bool) {
+    /// `false` se non ce ne sono altre.
+    pub fn muovi(&mut self, avanti: bool) -> bool {
         self.finisci();
         let qui = self.cursore.1;
-        let inizio = |b: usize| self.righe.iter().position(|r| r.blocco == Some(b));
         let quale = match (self.corrente, avanti) {
             (Some(b), true) => Some(b + 1).filter(|b| *b < self.c.blocchi().len()),
             (Some(b), false) => b.checked_sub(1),
@@ -135,8 +135,23 @@ impl Foglio {
             (None, false) => self.righe[..qui].iter().rev().find_map(|r| r.blocco),
         };
         // In fondo (o in cima) resta su quella che c'è.
-        let Some(riga) = quale.and_then(inizio) else { return };
-        self.corrente = quale;
+        if let Some(b) = quale {
+            self.mostra_blocco(b);
+        }
+        quale.is_some()
+    }
+
+    /// Arrivando da un altro file: la prima differenza, o l'ultima tornando indietro.
+    pub fn arriva(&mut self, avanti: bool) {
+        let n = self.c.blocchi().len();
+        if n > 0 {
+            self.mostra_blocco(if avanti { 0 } else { n - 1 });
+        }
+    }
+
+    fn mostra_blocco(&mut self, blocco: usize) {
+        let Some(riga) = self.righe.iter().position(|r| r.blocco == Some(blocco)) else { return };
+        self.corrente = Some(blocco);
         self.cursore.1 = riga;
         // Un terzo sotto il bordo, per vedere che cosa c'è prima.
         if riga < self.prima || riga + 1 >= self.prima + self.quante {
@@ -378,6 +393,29 @@ mod prove {
         f.annulla();
         assert_eq!(f.tratti(Lato::Dx, 1), &di(Genere::Tipo));
         assert!(f.tratti(Lato::Sx, 99).is_empty());
+    }
+
+    #[test]
+    fn dice_quando_le_differenze_sono_finite() {
+        let mut f = foglio("a\nb\nc\nd\n", "A\nb\nC\nd\n");
+        // Si apre già sulla prima.
+        assert_eq!(f.corrente, Some(0));
+        assert!(f.muovi(true));
+        assert!(!f.muovi(true));
+        assert_eq!(f.corrente, Some(1));
+        assert!(f.muovi(false) && !f.muovi(false));
+        f.arriva(false);
+        assert_eq!((f.corrente, f.cursore.1), (Some(1), 2));
+        f.arriva(true);
+        assert_eq!((f.corrente, f.cursore.1), (Some(0), 0));
+        // Copiata l'ultima non ce ne sono più.
+        let mut f = foglio("a\nb\n", "a\nB\n");
+        f.copia(None, Lato::Sx);
+        assert!(!f.muovi(true));
+        // E un file uguale non ne ha.
+        let mut f = foglio("a\n", "a\n");
+        f.arriva(true);
+        assert!(!f.muovi(true) && f.corrente.is_none());
     }
 
     #[test]

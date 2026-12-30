@@ -13,9 +13,12 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 use riscontro_nucleo::cartelle::{Avanzamento, Ignora, Stato, Voce, confronta, riguarda};
 use riscontro_nucleo::lingua::{TASTI, con, riassunto};
-use riscontro_nucleo::{Lato, Testo, impostazioni, scrivi, t};
+use riscontro_nucleo::{Lato, Serie, Testo, impostazioni, scrivi, t};
 
 use crate::finestra::{abilita, chiedi, errore, nuova};
+
+/// I file aperti da qui in altre finestre, da riguardare al ritorno. Lo riempiono anche loro.
+pub type Aperti = Rc<RefCell<BTreeSet<PathBuf>>>;
 
 pub struct Pagina {
     pub radice: gtk::Stack,
@@ -32,7 +35,7 @@ pub struct Pagina {
     esclusi: Cell<usize>,
     lavoro: RefCell<Option<Arc<Avanzamento>>>,
     /// I file aperti in un'altra finestra: tornando qui si riguardano.
-    aperti: RefCell<BTreeSet<PathBuf>>,
+    aperti: Aperti,
 }
 
 fn voce(o: &glib::Object) -> std::cell::Ref<'_, Voce> {
@@ -177,7 +180,7 @@ impl Pagina {
             ignora: Cell::new(impostazioni::ignora()),
             esclusi: Cell::new(0),
             lavoro: RefCell::new(None),
-            aperti: RefCell::default(),
+            aperti: Aperti::default(),
         });
         let debole = Rc::downgrade(&p);
         tabella.connect_activate(move |_, i| {
@@ -323,16 +326,25 @@ impl Pagina {
         if v.cartella {
             return;
         }
-        let [a, b] = self.cartelle.each_ref().map(|c| c.join(&v.percorso));
-        self.aperti.borrow_mut().insert(v.percorso);
-        nuova(&app).apri(a, b);
+        // Da lì si passa agli altri file diversi, nell'ordine in cui si vedono qui.
+        let voci = (0..self.scelte.n_items())
+            .filter_map(|i| self.scelte.item(i))
+            .map(|o| voce(&o).clone())
+            .filter(|x| !x.cartella && (!x.stato.uguale() || x.percorso == v.percorso))
+            .map(|x| x.percorso)
+            .collect();
+        if let Some(serie) = Serie::nuova(self.cartelle.clone(), voci, &v.percorso) {
+            self.aperti.borrow_mut().insert(v.percorso);
+            nuova(&app).apri_serie(serie, self.aperti.clone());
+        }
     }
 
     fn riguarda_aperti(&self) {
-        for p in std::mem::take(&mut *self.aperti.borrow_mut()) {
-            self.riguarda(&p, false);
+        // Le altre finestre possono essere ancora aperte: si riguardano a ogni ritorno.
+        let aperti = self.aperti.borrow().clone();
+        for p in &aperti {
+            self.riguarda(p, false);
         }
-        // Le altre finestre possono essere ancora aperte: al prossimo ritorno si riguarda di nuovo.
         self.riassumi_se_pronto();
     }
 
@@ -352,6 +364,11 @@ impl Pagina {
             Some(mut v) => {
                 if copiata && v.cartella {
                     v.stato = Stato::Uguale;
+                }
+                // Se non è cambiata resta com'è, anche scelta.
+                let prima = self.voci.item(i).map(|o| voce(&o).clone());
+                if prima.is_some_and(|p| (p.stato, p.misure, p.date) == (v.stato.clone(), v.misure, v.date)) {
+                    return;
                 }
                 self.voci.splice(i, 1, &[glib::BoxedAnyObject::new(v)]);
             }

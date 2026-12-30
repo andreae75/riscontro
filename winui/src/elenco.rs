@@ -2,10 +2,10 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use riscontro_nucleo::cartelle::{Avanzamento, Elenco, Ignora, Stato, Voce, riguarda};
-use riscontro_nucleo::{Lato, impostazioni, scrivi};
+use riscontro_nucleo::{Lato, Serie, impostazioni, scrivi};
 
 use crate::sistema;
 
@@ -26,7 +26,8 @@ pub struct Cartelle {
     /// Il confronto in corso.
     pub lavoro: Option<Arc<Avanzamento>>,
     pub copio: bool,
-    aperti: BTreeSet<PathBuf>,
+    /// I file aperti da qui in altre finestre; lo riempie anche chi ascolta quelle finestre.
+    pub aperti: Arc<Mutex<BTreeSet<PathBuf>>>,
 }
 
 /// Com'è andata una copia.
@@ -71,7 +72,7 @@ impl Cartelle {
             scelte: BTreeSet::new(),
             lavoro: None,
             copio: false,
-            aperti: BTreeSet::new(),
+            aperti: Arc::default(),
         }
     }
 
@@ -152,20 +153,27 @@ impl Cartelle {
             .collect()
     }
 
-    /// I due file della riga del cursore, da aprire in un'altra finestra.
-    pub fn apri(&mut self) -> Option<[PathBuf; 2]> {
+    /// La voce del cursore, da aprire in un'altra finestra insieme agli altri file diversi.
+    pub fn apri(&mut self) -> Option<Serie> {
         let v = self.voci.get(*self.viste.get(self.cursore)?)?;
         if v.cartella {
             return None;
         }
-        self.aperti.insert(v.percorso.clone());
-        Some(self.cartelle.each_ref().map(|c| c.join(&v.percorso)))
+        let voci = self
+            .viste
+            .iter()
+            .map(|i| &self.voci[*i])
+            .filter(|x| !x.cartella && (!x.stato.uguale() || x.percorso == v.percorso))
+            .map(|x| x.percorso.clone())
+            .collect();
+        self.aperti.lock().unwrap_or_else(|e| e.into_inner()).insert(v.percorso.clone());
+        Serie::nuova(self.cartelle.clone(), voci, &v.percorso)
     }
 
     /// Tornando qui dai file aperti: sono cambiati?
     pub fn riguarda_aperti(&mut self) {
         // Le finestre dei file possono essere ancora aperte: si riguardano a ogni ritorno.
-        let aperti = self.aperti.clone();
+        let aperti = self.aperti.lock().unwrap_or_else(|e| e.into_inner()).clone();
         self.riguarda(aperti.iter(), false);
     }
 

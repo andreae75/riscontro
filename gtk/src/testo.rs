@@ -38,6 +38,8 @@ pub struct Pagina {
     numeri: [gtk::DrawingArea; 2],
     corrente: Cell<Option<usize>>,
     /// La riga di sinistra da cui cercare la differenza seguente, se nessuna è scelta.
+    /// La posizione tra i file diversi di due cartelle, se viene da lì.
+    serie: RefCell<Option<String>>,
     segno: Cell<usize>,
     /// Il testo lo stiamo cambiando noi, non chi scrive.
     interno: Cell<bool>,
@@ -138,6 +140,7 @@ impl Pagina {
             mappa,
             numeri,
             corrente: Cell::new(None),
+            serie: RefCell::new(None),
             segno: Cell::new(0),
             interno: Cell::new(false),
             da_leggere: Default::default(),
@@ -528,7 +531,8 @@ impl Pagina {
             v.scegli(quale);
         }
         let quante = c.blocchi().len();
-        self.stato.set_text(&match (c.esito(), quale) {
+        let serie = self.serie.borrow();
+        let esito = match (c.esito(), quale) {
             (Esito::Differenze(n), Some(i)) => {
                 format!("{} · {TASTI}", con(Testo::DiN, &[&(i + 1).to_string(), &n.to_string()]))
             }
@@ -536,10 +540,12 @@ impl Pagina {
             (Esito::Uguali, _) => t(Testo::Uguali).into(),
             (Esito::CambiaFormato, _) => t(Testo::CambiaFormato).into(),
             (Esito::UgualiIgnorando, _) => t(Testo::UgualiIgnorando).into(),
-        });
+        };
+        self.stato.set_text(&(esito + serie.as_deref().unwrap_or_default()));
+        let altri = quante > 0 || serie.is_some();
         for (nome, si) in [
-            ("precedente", quante > 0),
-            ("successiva", quante > 0),
+            ("precedente", altri),
+            ("successiva", altri),
             ("tutto-dx", quante > 0),
             ("tutto-sx", quante > 0),
             ("copia-dx", quale.is_some()),
@@ -550,23 +556,49 @@ impl Pagina {
         self.frecce.queue_draw();
     }
 
-    /// Va alla differenza seguente o a quella prima, e la mostra.
-    pub fn muovi(self: &Rc<Self>, avanti: bool) {
+    /// Va alla differenza seguente o a quella prima, e la mostra. `false` se non ce ne sono altre;
+    /// con altri file da guardare non si torna su quelle lasciate indietro.
+    pub fn muovi(self: &Rc<Self>, avanti: bool) -> bool {
         self.leggi();
         let quale = {
             let c = self.c.borrow();
             let b = c.blocchi();
             let segno = self.segno.get();
+            let torna = self.serie.borrow().is_none();
             match (self.corrente.get(), avanti) {
                 (Some(i), true) => (i + 1 < b.len()).then_some(i + 1),
                 (Some(i), false) => i.checked_sub(1),
-                (None, true) => b.iter().position(|b| b.righe[0].start >= segno).or(b.len().checked_sub(1)),
-                (None, false) => {
-                    b.iter().rposition(|b| b.righe[0].start < segno).or((!b.is_empty()).then_some(0))
-                }
+                (None, true) => b
+                    .iter()
+                    .position(|b| b.righe[0].start >= segno)
+                    .or(b.len().checked_sub(1).filter(|_| torna)),
+                (None, false) => b
+                    .iter()
+                    .rposition(|b| b.righe[0].start < segno)
+                    .or((torna && !b.is_empty()).then_some(0)),
             }
         };
-        let Some(i) = quale else { return };
+        if let Some(i) = quale {
+            self.mostra(i);
+        }
+        quale.is_some()
+    }
+
+    /// Arrivando da un altro file: la prima differenza, o l'ultima tornando indietro.
+    pub fn arriva(self: &Rc<Self>, avanti: bool) {
+        let n = self.c.borrow().blocchi().len();
+        if n > 0 {
+            self.mostra(if avanti { 0 } else { n - 1 });
+        }
+    }
+
+    /// Il file fa parte di quelli diversi di due cartelle.
+    pub fn in_serie(&self, posizione: String) {
+        *self.serie.borrow_mut() = Some(posizione);
+        self.scegli(self.corrente.get());
+    }
+
+    fn mostra(self: &Rc<Self>, i: usize) {
         self.scegli(Some(i));
         let righe = self.c.borrow().blocchi()[i].righe.clone();
         self.interno.set(true);
